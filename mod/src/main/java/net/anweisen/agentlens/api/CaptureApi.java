@@ -71,15 +71,12 @@ final class CaptureApi {
     }
   }
 
-  /** Chat lines stay in a shot of the whole frame, of the chat itself or of a pixel rect; elsewhere they are noise. */
+  /**
+   * Chat lines stay only in a shot that names the chat. Elsewhere, full frames included, they are mostly the feedback
+   * of the commands that set the view up, and cover what the shot is about.
+   */
   private static boolean showsChat(JsonElement region) {
-    if (region == null || region.isJsonNull() || region.isJsonObject()) return true;
-    if (region.isJsonArray()) {
-      for (JsonElement element : region.getAsJsonArray()) if (showsChat(element)) return true;
-      return false;
-    }
-    String name = region.getAsString();
-    return name.equals("full") || name.equals("chat");
+    return chatShot(region) != null;
   }
 
   /** The named regions of a shot that asks for the chat by name ("chat", or a list with it), else null. */

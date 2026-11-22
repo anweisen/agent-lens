@@ -119,14 +119,15 @@ Things the API does that are easy to miss:
 - **`--gui-scale` on a capture** applies to that shot only and is the sharp way to enlarge GUI evidence. GUI space
   is window / scale: at 1280x720, scale 4 leaves 320x180 GUI pixels, and a creative inventory or a tall tooltip is
   cut off at the frame edge. Enlarge the window first: `settings --window-w 1600 --window-h 1200`.
-- **Chat lines are left out of a capture** unless the region is `full`, `chat` or a pixel rect: they overlap the
-  action bar, show through behind screens and differ between runs. `--chat true` / `--chat false` overrides.
+- **Chat lines are left out of a capture** unless a region is `chat`, also from `full`, pixel rects, `frames` and
+  `record --video`: the feedback of the commands that set the view up (`/tp`, `/gamemode`, `/time`) would cover the
+  player or the scene, overlap the action bar and differ between runs. `--chat true` keeps them in any shot.
 - **Showing chat messages: `capture chat`** (chat closed, the way a player sees incoming messages). For that shot
   the tool does two things the game would not: the lines are drawn as they were when the newest one arrived, even
   if the 10 s after which closed chat hides them are long over, and every HUD part that can lie on top of them
   (action bar, title, item name, crosshair, sidebar, tab list, boss bar, effects) is left out unless the region
-  list names it (`capture chat actionbar`). A `full` shot stays plain vanilla: lines fade, the action bar overlaps
-  them. `settings --hold-hud` keeps the lines in every shot. Run `chat --clear` first so only the messages under
+  list names it (`capture chat actionbar`). A `full --chat true` shot stays plain vanilla: lines fade, the action
+  bar overlaps them. `settings --hold-hud` keeps the lines in every shot. Run `chat --clear` first so only the messages under
   test are there.
 - **The chat input field belongs in a shot only when the change is about typing**: command suggestions, tab
   completion, a prefilled command from a click event, clickable or hoverable text (hover needs open chat), chat
@@ -448,7 +449,7 @@ existing gets its Vorher/Nachher table from a separate `pr evidence --before ...
 | `cached Microsoft login ... cannot be refreshed` | ask the user to run `agent-lens mc login` |
 | `the login cache holds account "X", expected "Y"` | wrong account in the cache; do not continue, ask the user |
 | capture error naming other regions | the screen or tooltip is not there yet: add a `wait`, check `agent-lens mc regions` |
-| shots differ although nothing changed | see "Reproducible shots" in [api.md](api.md): chat lines in a `full` shot, particles, a chest lid, world state left by the previous run. Otherwise freeze time (`settings --time freeze`), fix the camera, raise `settleFrames` |
+| shots differ although nothing changed | see "Reproducible shots" in [api.md](api.md): chat lines in a `--chat true` shot, particles, a chest lid, world state left by the previous run. Otherwise freeze time (`settings --time freeze`), fix the camera, raise `settleFrames` |
 | glyphs render as boxes | the server sends no resource pack: `agent-lens mc resourcepack <path>` or `servers.<name>.resourcePack` |
 | a tooltip or screen is cut off at the frame edge | `--gui-scale` too large for the window: `settings --window-w 1600 --window-h 1200`, or a smaller scale |
 | `Failed to log in: Status: 429` after three retries | session server rate limit; wait a minute and repeat `connect` |

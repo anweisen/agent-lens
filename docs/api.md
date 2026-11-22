@@ -144,9 +144,10 @@ servers that send no pack of their own (custom font glyphs would render as boxes
 - `guiScale`: applied for this shot only (the sharp way to enlarge GUI evidence), then restored. GUI space is
   window / guiScale: what does not fit is cut off at the frame edge (at 1280x720 and scale 4 a creative inventory or
   a tall tooltip). Enlarge the window first (`/settings window`).
-- `chat`: whether the chat lines are drawn in this shot. Default: true when the region is `full`, `chat`, a pixel
-  rect or an array containing one of them, false otherwise. Chat lines overlap the action bar and show through
-  behind a screen, and they differ between runs (command feedback), so a crop of another part leaves them out. The
+- `chat`: whether the chat lines are drawn in this shot. Default: true when the region is `chat` or an array
+  containing it, false otherwise (`full` and pixel rects included). Chat lines are mostly the feedback of the
+  commands that set the shot up: they cover the world, overlap the action bar, show through behind a screen and
+  differ between runs. The
   chat screen itself (chat open for typing) is never affected.
 - A region list that names `chat` is a chat shot: closed-chat lines are drawn as at the arrival of the newest one
   (no 10 s expiry), and the HUD sections not named in the list (action bar, title, item name, crosshair, sidebar,
@@ -214,7 +215,7 @@ as in the game) and vignette. Applied by the mod at start, in memory only, are j
 own or with the tick phase: clouds off, view bobbing off, fov effects 0,
 screen distortion 0, damage tilt 0, enchantment glint not scrolling, chunk fade-in 0, autosave indicator and
 subtitles off. Also always: no heart blink after a health change (it depends on the tick phase), no toasts, no text
-cursor, no held item name popup, no idle arm sway (the last four are `/settings`), chat lines left out of crops
+cursor, no held item name popup, no idle arm sway (the last four are `/settings`), chat lines left out unless a region is `chat`
 (`chat` of `/capture`), and `ready` waits for the first-person hand.
 
 Together with `/singleplayer`'s world rules, the same scene captured twice gives byte-identical PNGs for
@@ -223,7 +224,7 @@ the same world reopened, and across a client restart.
 
 Still different between runs:
 
-- `full` (or `chat`) when the chat lines differ. Command feedback often does: `/clear` answers differently on an
+- `chat` (or `"chat": true`) when the chat lines differ. Command feedback often does: `/clear` answers differently on an
   empty inventory. `/chat {"clear": true}` before the shot, or `"chat": false`.
 - Particles (random) and animated textures.
 - Block animations behind a screen: a chest lid is still opening when the chest screen appears and shows in the

@@ -56,7 +56,7 @@ capture
           [--settle-frames N] [--chat true|false]
           regions: full screen slot:N slots:A-B item:NAME tooltip screen+tooltip chat actionbar title sidebar bossbar
           hotbar status tablist effects crosshair widget:LABEL or '{"x":..,"y":..,"w":..,"h":..}'; several
-          regions give their union. Chat lines are left out unless the region is full, chat or a pixel rect.
+          regions give their union. Chat lines are left out unless a region is chat (or --chat true).
   frames <region> --count N --interval-ticks N --out FILE --format gif|sheet|png-sequence [--columns N]
   compose --before FILE --after FILE --out FILE [--labels Vorher,Nachher] [--layout row|column] [--scale N]
   record start --out FILE.wav [--video [REGION]] [--interval-ticks N]    sound (and frames) from now on
