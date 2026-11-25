@@ -21,7 +21,7 @@ the API answers. It removes that file when it stops the client itself (`/quit`, 
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| GET | `/status` | | `{state: "loading"\|"title"\|"connecting"\|"ingame", server, world, screen: {class, title}\|null, player: {name, pos: [x,y,z], yaw, pitch, dimension}\|null, window: {w, h, guiScale}, backend, renderer, fps, camera, idleSecondsLeft, version}` |
+| GET | `/status` | | `{state: "loading"\|"title"\|"connecting"\|"ingame", server, world, screen: {class, title}\|null, player: {name, pos: [x,y,z], yaw, pitch, dimension}\|null, window: {w, h, guiScale}, backend, renderer, fps, camera, renderDistance, effectiveRenderDistance (in a world), idleSecondsLeft, version}` |
 | POST | `/singleplayer` | `{world, create?: {flat?: true, creative?: true, seed?: 0}, deterministic?: true, timeoutMs?: 180000}` | opens the world, or creates it when it does not exist and `create` is given (404 without `create`). Returns `/status` plus `created`. Already in that world: returns at once. In another world: 409. |
 | POST | `/connect` | `{host, port, timeoutMs?: 90000}` | joins a server. `host:port` must match an entry of `-Dagentlens.allow` exactly (comma separated; empty list refuses everything) or the answer is 403. `port` is required. Returns `/status` when `ready`, or 502 with the disconnect reason. |
 | POST | `/disconnect` | | leaves the world or server (saves a local world), back to the title screen. Resets camera overrides, hover and `holdHud`. Returns `/status` plus `wasInWorld`. |
@@ -38,7 +38,7 @@ entities and puts the player at `0.5 <ground> 0.5`, yaw 0 (facing +z), pitch 0.
 
 | `for` | Meaning |
 |---|---|
-| `ready` | world joined, no loading or connecting screen, no resource reload overlay, no accepted server resource pack that is still downloading or waiting to be applied (a pack is accepted without a prompt; a prompt that still appears is accepted), chunk meshing queue empty, first-person hand at rest (see below), stable for 5 frames. Disconnect during the wait: 502 with the reason. |
+| `ready` | world joined, no loading or connecting screen, no resource reload overlay, no accepted server resource pack that is still downloading or waiting to be applied (a pack is accepted without a prompt; a prompt that still appears is accepted), chunk meshing queue empty, first-person hand at rest (see below), stable for 5 frames. Disconnect during the wait: 502 with the reason. Then the world (see "World shots" below; `chunks: false` skips it), reported as `world`. Default `timeoutMs` 180000 for both together. `/connect` and `/singleplayer` do not wait for the world. |
 | `screen` | a screen is open; with `match`, its class name or title contains the text (case-insensitive) |
 | `noscreen` | no screen is open |
 | `ticks` | `ticks` client ticks passed (20 per second) |
@@ -68,7 +68,7 @@ resolved first and the address literal is used, so no SRV lookup can redirect th
 | POST | `/hotbar` | `{slot}` | select hotbar slot 0-8, returns when the hand is at rest. Returns `{slot, item}`. |
 | POST | `/look` | `{yaw, pitch}` or `{at: [x, y, z]}` | turns the player (yaw 0 = +z, -90 = +x). Returns `{yaw, pitch, target}`. |
 | POST | `/camera` | `{mode?: "first"\|"back"\|"front", fixed?: {pos: [x,y,z], yaw, pitch}\|{pos, at: [x,y,z]}\|null, fov?: 30-110, hideHud?, hideHand?, hidePlayer?, reset?}` | returns the resulting `{mode, fixed, fov, hideHud, hideHand, hidePlayer, pos}` |
-| POST | `/settings` | `{guiScale?, window?: {w, h}, language?, time?: "freeze"\|"run", holdHud?, steadyPlayer?, itemName?, toasts?, textCursor?}` | persistent until changed (until the client stops). Returns `{window, guiScale, guiWidth, guiHeight, holdHud, steadyPlayer, itemName, toasts, textCursor}`. |
+| POST | `/settings` | `{guiScale?, window?: {w, h}, language?, renderDistance?: 2-32\|"max", time?: "freeze"\|"run", holdHud?, steadyPlayer?, itemName?, toasts?, textCursor?}` | persistent until changed (until the client stops). Returns `{window, guiScale, guiWidth, guiHeight, language, renderDistance, effectiveRenderDistance?, holdHud, steadyPlayer, itemName, toasts, textCursor}`. |
 | POST | `/resourcepack` | `{path, timeoutMs?: 120000}` or `{clear: true}` | applies one local resource pack above all others and returns when the resource reload has finished. Returns `{pack, source, compatible, reloaded, ms, selected: [pack ids]}`. |
 
 `/camera`: `fixed` detaches the camera to an exact pose (`at` computes yaw and pitch towards a point) and, when the
@@ -82,6 +82,12 @@ in third person. `reset: true` restores first person, the original fov and all f
   at 1280x720 it stops at 3). GUI space is window / guiScale; a tall tooltip at scale 4 needs a taller window.
   `0` returns to the options.txt value.
 - `window`: resizes the window and with it the framebuffer (320x240 to 7680x4320).
+- `renderDistance`: chunks the client renders, 2 to 32, or `"max"` (32: as far as the server sends). Kept in
+  memory (the client starts with the config's `renderDistance`, 12). In a world the server is told at once. The
+  server's view distance caps what arrives: `effectiveRenderDistance` in the answer is what the client renders.
+  A server with per-player view distances (Paper) answers a change with a new radius; when it limits the client
+  below the wanted value, the call waits up to 1.5 s for that answer, so a following world shot counts against the
+  new radius. Measured: Paper answers within 0.2 s; the cadev hub caps at 12.
 - `time`: `freeze` sends `/tick freeze`, `run` sends `/tick unfreeze` (needs permission on a server).
 - `holdHud`: keeps the action bar and the title at full opacity instead of letting them time out, and the closed-chat lines from expiring. Turn it off to
   let them fade; `/disconnect` turns it off.
@@ -170,14 +176,16 @@ servers that send no pack of their own (custom font glyphs would render as boxes
 - A named region that fits the window but lies against its edge (a tooltip the game pushed there, whose transparent
   margin hangs over) is trimmed alike on the opposite side, and its padding too, so the content stays centred.
 - `settleFrames` (default 2): frames rendered with the shot state before the captured one.
+- World shots: see below. `chunks: false` skips the wait, `chunkTimeoutMs` (default 180000) bounds it.
 - The frame is read from the main render target after a finished frame through the game's own readback, so it works
   on the OpenGL and the Vulkan backend.
-- Result: `{file, width, height, rect, regions: {<name>: rect, ...}, guiScale, hovered?, clipped?, fitted?}`.
+- Result: `{file, width, height, rect, regions: {<name>: rect, ...}, guiScale, hovered?, clipped?, fitted?, world?}`.
 - A region that is not on screen is a 404 naming the regions that are.
 
 `POST /frames`: `{region, count?: 8, intervalTicks?: 2, out, format?: "sheet"\|"gif"\|"png-sequence", columns?,
-delayMs?, pad?, guiScale?, hover?, settleFrames?, chat?}` for particles and animations. The first frame fixes the
-crop for all frames. Frames are taken at exact client tick offsets (`intervalTicks: 0` = consecutive frames).
+delayMs?, pad?, guiScale?, hover?, settleFrames?, chat?, chunks?, chunkTimeoutMs?}` for particles and animations.
+The first frame fixes the crop for all frames. Frames are taken at exact client tick offsets (`intervalTicks: 0` =
+consecutive frames).
 
 - `sheet`: one PNG with the frames in a grid (`columns`, default ceil(sqrt(count))). Result adds `{file, width,
   height, columns, rows}`.
@@ -186,6 +194,18 @@ crop for all frames. Frames are taken at exact client tick offsets (`intervalTic
   and the files are `frame-000.png`, ... Result adds `{files: [...]}`.
 - Always in the result: `{format, count, rect, ticks: [offsets]}`.
 
+World shots: a capture, frames or `/record` video whose region shows the world (`full`, no region, a pixel rect,
+or a list with one of them) first waits until the world is complete, because the meshing queue alone empties
+while the server is still sending chunks (distant terrain had holes). Complete means: every chunk within the
+effective render distance around the player (the cylinder the game renders; a fixed camera does not move it) has
+arrived, the occlusion graph waits for none, every section in view has a mesh and the meshing queue is empty, for
+10 frames in a row. GUI and HUD regions do not wait. Measured on the cadev hub (Paper, 75 chunks per second): 7 s
+for 533 chunks at 12 right after the join, 0.2 s when nothing is missing. Singleplayer at 32: 3461 chunks in 32 s,
+RSS 3.6 GB. When nothing changes for 5 s before it is complete (a server that never sends some chunks), the shot
+is taken anyway and says so; still progressing after `chunkTimeoutMs` is a 408. Result field `world`:
+`{renderDistance, effectiveRenderDistance, chunks: "loaded/expected", unmeshedSections?, complete, stalled?,
+waitedMs}`.
+
 `POST /compose`: `{before: file, after: file, out, labels?: ["Vorher", "Nachher"], layout?: "row"\|"column",
 scale?: 1}` writes one PNG with both images under a label bar each. `scale` is an integer, nearest neighbour. Images
 of different size are centred in equal cells. Labels are drawn with the game's 8 px bitmap font (the headless JDK
@@ -193,7 +213,7 @@ has no usable Java2D fonts), ASCII only: umlauts are written as ae/oe/ue/ss, oth
 `{file, width, height, cells: [rect, rect], identical}` (`identical`: both inputs have the same pixels). Needs no
 world.
 
-`POST /record`: `{action: "start", out: "<file>.wav", video?: region | true, intervalTicks?: 2, pad?}` starts
+`POST /record`: `{action: "start", out: "<file>.wav", video?: region | true, intervalTicks?: 2, pad?, chunks?}` starts
 recording the game's sound output, `{action: "stop"}` ends it. One recording at a time (409 otherwise).
 
 - Result of `stop`: `{file, image, ticks, durationMs, sampleRate, channels, peakDb, rmsDb, silent, firstSoundMs?,

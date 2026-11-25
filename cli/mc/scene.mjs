@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { splitArgs } from '../core/args.mjs';
 import { APP, expandHome, paths } from '../core/paths.mjs';
-import { COMMANDS, bodyFromStep, createContext, plain } from './api.mjs';
+import { COMMANDS, bodyFromStep, createContext, plain, worldText } from './api.mjs';
 import { resolveServer } from './servers.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -166,7 +166,8 @@ async function run(config, argv) {
           : `${capture.width}x${capture.height}  rect ${rectText(capture.rect)}`
             + (capture.screenTitle ? `  title ${JSON.stringify(capture.screenTitle)}` : '')
             + (capture.hovered?.name ? `  hovered ${JSON.stringify(capture.hovered.name)}` : '')
-            + (capture.clipped ? `  CLIPPED ${capture.clipped.join(',')}` : '');
+            + (capture.clipped ? `  CLIPPED ${capture.clipped.join(',')}` : '')
+            + (capture.world ? `  ${worldText(capture.world)}` : '');
         if (!flags.json) console.log(`ok   ${index + 1} ${name} ${capture.file}  ${info}`);
       } else if (!flags.json) console.log(`ok   ${index + 1} ${name}  ${entry.ms} ms`);
     } catch (error) {
@@ -197,6 +198,11 @@ async function run(config, argv) {
   if (clipped.length) {
     console.error(`CLIPPED: ${clipped.map(capture => `${capture.name} (${capture.clipped.join(',')})`).join(', ')}: `
       + 'part of the content is cut off in these pictures');
+  }
+  const holes = manifest.captures.filter(capture => capture.world && !capture.world.complete);
+  if (holes.length) {
+    console.error(`CHUNKS MISSING: ${holes.map(capture => `${capture.name} (${capture.world.chunks})`).join(', ')}: `
+      + 'the server sent no more, distant terrain has holes in these pictures');
   }
   if (failedAt) {
     const args = [APP, 'mc scene run', JSON.stringify(path.resolve(file)), '--out', JSON.stringify(outDir),

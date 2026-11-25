@@ -435,9 +435,21 @@ export async function runApiCommand(config, name, argv) {
   return 0;
 }
 
+// The chunk wait of a world shot: the render distance it shows, and loud when terrain is missing.
+export function worldText(world) {
+  const distance = world.effectiveRenderDistance === world.renderDistance
+    ? `render distance ${world.renderDistance}`
+    : `render distance ${world.effectiveRenderDistance} (set ${world.renderDistance}, the server sends no more)`;
+  return world.complete
+    ? `${distance}, chunks ${world.chunks}`
+    : `CHUNKS MISSING ${world.chunks}${world.unmeshedSections ? `, ${world.unmeshedSections} sections unmeshed` : ''}`
+      + ` (nothing arrived for 5 s), ${distance}`;
+}
+
 // What a shot shows, as text: enough to check the picture without opening it.
 export function shotText(result) {
   const lines = [`${result.file}  ${result.width}x${result.height}  guiScale ${result.guiScale}`];
+  if (result.world) lines.push(worldText(result.world));
   if (result.fitted) lines.push(`fitted: the window was ${result.fitted.w}x${result.fitted.h} for this shot`);
   if (result.clipped) {
     lines.push(`CLIPPED: ${result.clipped.join(', ')} reaches beyond the window, the picture is cut off `

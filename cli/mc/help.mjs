@@ -37,7 +37,8 @@ act
   look --yaw N --pitch N | --at x,y,z
   camera [first|back|front] [--fixed-pos x,y,z --fixed-yaw N --fixed-pitch N | --fixed-at x,y,z] [--fov N]
          [--hide-hud] [--hide-hand] [--hide-player] | --reset
-  settings [--gui-scale N] [--window-w N --window-h N] [--language de_de] [--time freeze|run] [--hold-hud] [--toasts]
+  settings [--gui-scale N] [--window-w N --window-h N] [--language de_de] [--render-distance N|max]
+           [--time freeze|run] [--hold-hud] [--toasts]
            [--text-cursor] [--item-name] [--steady-player false]
 
 read (data, not pixels; use these, not a screenshot, to see where you are)

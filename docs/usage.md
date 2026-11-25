@@ -55,7 +55,8 @@ new boolean field write `--flag=true`. `--out`, `--before`, `--after` are made a
 agent-lens mc singleplayer evidence --create-flat --create-creative   # opens the world, creates it if missing
 agent-lens mc connect dev                  # a configured server name (or its exact host:port)
 agent-lens mc disconnect                       # leaves the world or server, saves a local world
-agent-lens mc wait ready                       # world joined, chunks compiled, packs applied, hand at rest
+agent-lens mc wait ready                       # world joined, packs applied, hand at rest, every chunk within
+                                               # render distance there and meshed (prints world: ... chunks)
 agent-lens mc wait screen [match] --timeout-ms 10000    # match: part of the screen's class name or title
 agent-lens mc wait noscreen | wait ticks 20
 agent-lens mc wait chat 'Gave \d+ '            # regular expression, lines since the last chat command (--from-now)
@@ -78,6 +79,7 @@ agent-lens mc camera --fixed-pos 3,66,3 --fixed-at 0.5,65,0.5    # look-at inste
 agent-lens mc camera --reset                   # also: --hide-hand, --hide-player
 agent-lens mc settings --gui-scale 2 --window-w 1280 --window-h 720 --time freeze
 agent-lens mc settings --language de_de        # client language (reloads, is saved, the server is told)
+agent-lens mc settings --render-distance max   # landscape: as far as the server sends; 4 for a local view
 agent-lens mc settings --hold-hud              # action bar and title stay instead of fading; --hold-hud false ends it
 
 # read (use these, never a screenshot, to see which screen is open and what is on it)
@@ -148,6 +150,35 @@ Things the API does that are easy to miss:
   `wait ticks 20` first.
 - **Text output escapes characters a terminal cannot show** (private-use glyphs of a server pack, control
   characters) as `\u{f200}`. `--json` prints the raw text; `screen` also returns `titleJson`.
+
+### World shots and render distance
+
+A shot of the world (`capture full`, no region, a pixel rect, `frames` and `record --video` on those) waits until
+every chunk within the render distance has arrived and the sections in view are meshed, so distant terrain has
+no holes; GUI and HUD shots do not wait. The answer says what the picture holds:
+
+```
+world: {renderDistance=12 effectiveRenderDistance=12 chunks=533/533 complete=true waitedMs=7349}
+```
+
+`complete=false stalled=true` (scene output: `CHUNKS MISSING`) means nothing arrived for 5 s: the server sends no
+more, the picture has holes. `wait ready` does the same wait before anything else is done in the world.
+
+The render distance decides what the picture can show and how long the wait takes (Paper sends 75 chunks a
+second: 4 is under a second, 12 about 7 s after a join, singleplayer 32 about 30 s). Set it in the scene, before
+the world shot, as far as the shot needs and no further:
+
+| Shot | `settings --render-distance` |
+|---|---|
+| menus, tooltips, chat, HUD parts | leave it, nothing waits for chunks |
+| a local change: a block, an entity, particles, an NPC near the camera | `4` (clear to about 55 blocks, then fog); one more per 16 blocks the frame must show beyond that |
+| a landscape, a map overview, anything far away | `max` |
+
+`max` is 32, and the server's view distance caps what arrives: the answer's `effectiveRenderDistance` is what
+the client renders (`renderDistance: 32, effectiveRenderDistance: 12` = the server sends 12). In singleplayer
+the integrated server follows the client, so `max` is 32 there. The distance stays until changed or the client
+stops; a client starts with the config's `renderDistance` (12). Chunks arrive around the player, not around a
+fixed camera: teleport the player to the place first.
 
 ### Local resource pack
 
@@ -449,6 +480,7 @@ existing gets its Vorher/Nachher table from a separate `pr evidence --before ...
 | `cached Microsoft login ... cannot be refreshed` | ask the user to run `agent-lens mc login` |
 | `the login cache holds account "X", expected "Y"` | wrong account in the cache; do not continue, ask the user |
 | capture error naming other regions | the screen or tooltip is not there yet: add a `wait`, check `agent-lens mc regions` |
+| distant terrain missing in a world shot | a world shot waits for the chunks; `CHUNKS MISSING` / `stalled=true`: the server sent no more within 5 s (a fixed camera far from the player, chunks outside the server's view distance). A landscape cut off by fog: `settings --render-distance max`, and check `effectiveRenderDistance` for the server's limit |
 | shots differ although nothing changed | see "Reproducible shots" in [api.md](api.md): chat lines in a `--chat true` shot, particles, a chest lid, world state left by the previous run. Otherwise freeze time (`settings --time freeze`), fix the camera, raise `settleFrames` |
 | glyphs render as boxes | the server sends no resource pack: `agent-lens mc resourcepack <path>` or `servers.<name>.resourcePack` |
 | a tooltip or screen is cut off at the frame edge | `--gui-scale` too large for the window: `settings --window-w 1600 --window-h 1200`, or a smaller scale |

@@ -99,6 +99,8 @@ export function writeOptions(config) {
     enableVsync: false,
     fullscreen: false,
     guiScale: config.guiScale,
+    // a distance a scene set and a language change saved does not carry over to the next start
+    renderDistance: config.renderDistance,
     // audible for "mc record"; no background music in a recording
     soundCategory_master: '1.0',
     soundCategory_music: '0.0',

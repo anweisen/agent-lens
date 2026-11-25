@@ -18,6 +18,8 @@ export const defaults = {
   height: 720,
   maxFps: 30,
   guiScale: 2,
+  // chunks a client starts with (vanilla default); a scene sets its own with "settings --render-distance"
+  renderDistance: 12,
   xmx: '3G',
   cpus: 4,
   // 'opengl' or 'vulkan', passed as --graphicsBackend
@@ -121,7 +123,7 @@ export function validateConfig(config) {
   const problems = [];
   if (typeof config.offline !== 'boolean') problems.push('offline must be a boolean');
   if (!['opengl', 'vulkan'].includes(config.backend)) problems.push('backend must be opengl or vulkan');
-  for (const key of ['width', 'height', 'maxFps', 'guiScale', 'cpus', 'idleMinutes', 'port']) {
+  for (const key of ['width', 'height', 'maxFps', 'guiScale', 'renderDistance', 'cpus', 'idleMinutes', 'port']) {
     if (!Number.isFinite(config[key])) problems.push(`${key} must be a number`);
   }
   if (config.java !== null && typeof config.java !== 'string') problems.push('java must be the path of a java binary');

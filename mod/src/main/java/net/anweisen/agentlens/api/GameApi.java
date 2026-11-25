@@ -51,6 +51,7 @@ final class GameApi {
       status.addProperty("renderer", device.name());
       status.addProperty("fps", minecraft.getFps());
       status.addProperty("camera", minecraft.options.getCameraType().name().toLowerCase(java.util.Locale.ROOT));
+      addRenderDistance(minecraft, status);
       return status;
     });
     json.addProperty("idleSecondsLeft", Lens.idleSecondsLeft());
@@ -96,6 +97,52 @@ final class GameApi {
       && minecraft.gameRenderer.mainRenderTarget().height == height, 10_000, "the window to resize");
   }
 
+  /** Client thread. The option, and in a world what the client renders: the server's radius can lower it. */
+  static void addRenderDistance(Minecraft minecraft, JsonObject json) {
+    json.addProperty("renderDistance", minecraft.options.renderDistance().get());
+    if (minecraft.level != null) {
+      json.addProperty("effectiveRenderDistance", minecraft.options.getEffectiveRenderDistance());
+    }
+  }
+
+  /**
+   * A number (2 up to the option's maximum, 32) or "max": as far as the server sends. In memory, like the other
+   * forced options. In a world the server is told at once; when it limits the client below the wanted distance,
+   * waits briefly for its answer, since a server with per-player view distances (Paper) answers a raise with a new
+   * radius and the chunk wait would otherwise count against the old one.
+   */
+  private static void renderDistance(Minecraft minecraft, JsonElement value) {
+    var range = (net.minecraft.client.OptionInstance.IntRange) minecraft.options.renderDistance().values();
+    int wanted;
+    if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString() && value.getAsString().equals("max")) {
+      wanted = range.maxInclusive();
+    } else {
+      try {
+        wanted = value.getAsInt();
+      } catch (RuntimeException notNumber) {
+        throw ApiException.bad("renderDistance must be a number or \"max\"");
+      }
+      if (wanted < range.minInclusive() || wanted > range.maxInclusive()) {
+        throw ApiException.bad("renderDistance must be " + range.minInclusive() + "-" + range.maxInclusive()
+          + " or \"max\"");
+      }
+    }
+    int before = ClientThread.call(() -> {
+      minecraft.options.renderDistance().set(wanted);
+      // what the options screen does on close, without writing options.txt
+      minecraft.options.broadcastOptions();
+      return minecraft.level == null ? -1 : minecraft.options.getEffectiveRenderDistance();
+    });
+    if (before >= 0 && before < wanted) {
+      try {
+        ClientThread.awaitUntil(() -> minecraft.options.getEffectiveRenderDistance() != before, 1500,
+          "the server's view distance");
+      } catch (ApiException noAnswer) {
+        // the server keeps its radius: that is its limit
+      }
+    }
+  }
+
   static JsonElement settings(JsonObject body) {
     Minecraft minecraft = Minecraft.getInstance();
     if (Json.has(body, "guiScale")) {
@@ -134,6 +181,7 @@ final class GameApi {
         ClientThread.awaitFrames(2);
       }
     }
+    if (Json.has(body, "renderDistance")) renderDistance(minecraft, body.get("renderDistance"));
     if (Json.has(body, "holdHud")) Scene.holdHud = Json.bool(body, "holdHud", false);
     if (Json.has(body, "steadyPlayer")) Scene.steadyPlayer = Json.bool(body, "steadyPlayer", true);
     if (Json.has(body, "itemName")) Scene.itemName = Json.bool(body, "itemName", false);
@@ -166,6 +214,7 @@ final class GameApi {
       json.addProperty("guiWidth", window.getGuiScaledWidth());
       json.addProperty("guiHeight", window.getGuiScaledHeight());
       json.addProperty("language", minecraft.getLanguageManager().getSelected());
+      addRenderDistance(minecraft, json);
       json.addProperty("holdHud", Scene.holdHud);
       json.addProperty("steadyPlayer", Scene.steadyPlayer);
       json.addProperty("itemName", Scene.itemName);

@@ -39,7 +39,7 @@ Everything is under `src/main/java/net/anweisen/agentlens/`. Each package has a 
 | `api` | the endpoints, one class per group, and the route table | `Api`, `GameApi`, `WorldApi`, `ScreenApi`, `HudApi`, `PlayerApi`, `CaptureApi`, `FramesApi`, `RecordApi`, `ResourcePackApi` |
 | `capture` | frame grab, measured regions, PNG/GIF/sheet/label image work | `Capture`, `Regions`, `Texts`, `Images`, `Gif`, `BitmapFont` |
 | `audio` | sound recording through OpenAL Soft's wave writer, WAV files, level analysis and waveform picture | `Recorder`, `Wav`, `Analysis` |
-| `game` | client-thread access and frame waits, readiness, screen geometry, scene overrides, mixin hooks | `ClientThread`, `Readiness`, `Screens`, `Scene`, `Hooks`, `ChatLog`, `Ticks`, `Determinism` |
+| `game` | client-thread access and frame waits, readiness (also of the chunks a world shot shows), screen geometry, scene overrides, mixin hooks | `ClientThread`, `Readiness`, `Chunks`, `Screens`, `Scene`, `Hooks`, `ChatLog`, `Ticks`, `Determinism` |
 | `util` | reflection on private game members, rectangle type | `Reflect`, `Rect` |
 | `mixin` | the injections into the game | 14 mixins, see below |
 

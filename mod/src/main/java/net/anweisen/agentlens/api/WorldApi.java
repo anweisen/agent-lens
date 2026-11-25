@@ -12,6 +12,7 @@ import java.util.regex.PatternSyntaxException;
 import net.anweisen.agentlens.capture.Regions;
 import net.anweisen.agentlens.core.Lens;
 import net.anweisen.agentlens.game.ChatLog;
+import net.anweisen.agentlens.game.Chunks;
 import net.anweisen.agentlens.game.ClientThread;
 import net.anweisen.agentlens.game.Readiness;
 import net.anweisen.agentlens.game.Scene;
@@ -261,13 +262,20 @@ final class WorldApi {
 
   static JsonElement waitFor(JsonObject body) {
     String what = Json.require(body, "for");
-    long timeoutMs = Json.integer(body, "timeoutMs", 30_000);
+    // the whole render distance can take a minute: Paper sends 75 chunks a second by default
+    long timeoutMs = Json.integer(body, "timeoutMs", what.equals("ready") ? 180_000 : 30_000);
     String match = Json.string(body, "match", null);
     Minecraft minecraft = Minecraft.getInstance();
     long started = System.nanoTime();
     JsonObject json = new JsonObject();
     switch (what) {
-      case "ready" -> Readiness.awaitReady(timeoutMs);
+      case "ready" -> {
+        Readiness.awaitReady(timeoutMs);
+        if (Json.bool(body, "chunks", true)) {
+          long left = timeoutMs - (System.nanoTime() - started) / 1_000_000;
+          json.add("world", Chunks.await(Math.max(1000, left)).json());
+        }
+      }
       case "screen" -> {
         String wanted = match == null ? null : match.toLowerCase(Locale.ROOT);
         ClientThread.awaitUntil(() -> {

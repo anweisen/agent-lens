@@ -25,6 +25,17 @@ final class RecordApi {
     }
     int interval = Json.integer(body, "intervalTicks", 2);
     if (interval < 1 || interval > 200) throw ApiException.bad("intervalTicks must be 1-200");
-    return Recorder.start(Images.outPath(out), video, interval, Math.max(0, Json.integer(body, "pad", 0)));
+    JsonObject world = null;
+    if (video != null) {
+      // the video's region decides, like a capture's
+      JsonObject shot = new JsonObject();
+      shot.add("region", video);
+      if (Json.has(body, "chunks")) shot.add("chunks", body.get("chunks"));
+      world = CaptureApi.awaitWorld(shot);
+    }
+    int pad = Math.max(0, Json.integer(body, "pad", 0));
+    JsonObject started = Recorder.start(Images.outPath(out), video, interval, pad);
+    if (world != null) started.add("world", world);
+    return started;
   }
 }

@@ -12,6 +12,7 @@ in effect. Paths may start with `~/`.
 | `username` | `agent_lens` | player name of an offline session |
 | `offline` | `true` | session of a client started without a server in mind: offline, or (`false`) the Microsoft account |
 | `width`, `height`, `guiScale`, `maxFps` | 1280, 720, 2, 30 | window (= framebuffer) size, GUI scale, frame limit |
+| `renderDistance` | 12 | render distance a client starts with, written to options.txt on every start; a scene sets its own with `settings --render-distance` |
 | `xmx`, `cpus` | `3G`, 4 | heap limit and `-XX:ActiveProcessorCount` |
 | `backend` | `opengl` | `opengl` or `vulkan` |
 | `idleMinutes` | 10 | the client exits after this long without an API request (0 = never) |

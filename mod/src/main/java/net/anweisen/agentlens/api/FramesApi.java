@@ -39,6 +39,7 @@ final class FramesApi {
     int pad = Math.max(0, Json.integer(body, "pad", 0));
     JsonElement region = body.get("region");
 
+    JsonObject world = CaptureApi.awaitWorld(body);
     List<BufferedImage> images = new ArrayList<>();
     Rect[] rect = {null};
     long[] ticks = new long[count];
@@ -70,6 +71,7 @@ final class FramesApi {
     JsonArray tickArray = new JsonArray();
     for (long tick : ticks) tickArray.add(tick - ticks[0]);
     json.add("ticks", tickArray);
+    if (world != null) json.add("world", world);
     switch (format) {
       case "png-sequence" -> {
         String name = out.getFileName().toString();

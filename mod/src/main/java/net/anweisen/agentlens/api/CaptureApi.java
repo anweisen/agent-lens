@@ -96,12 +96,14 @@ final class CaptureApi {
     boolean fit = Json.bool(body, "fit", false);
     int waitMs = Math.clamp(Json.integer(body, "waitMs", 1000), 0, 60_000);
     java.util.Set<String> names = Capture.names(region);
+    JsonObject world = awaitWorld(body);
     return withShotState(body, () -> {
       awaitRegions(names, waitMs);
       int[] previous = fit ? fitWindow(names, pad) : null;
       try {
         Capture.Shot shot = Capture.shot(region, pad);
         JsonObject json = Capture.write(shot, out);
+        if (world != null) json.add("world", world);
         ClientThread.run(() -> {
           JsonElement hovered = ScreenApi.hovered();
           if (hovered != null) json.add("hovered", hovered);
@@ -131,6 +133,26 @@ final class CaptureApi {
         if (previous != null) GameApi.resizeWindow(previous[0], previous[1]);
       }
     });
+  }
+
+  /**
+   * A shot that shows the world (the full frame, a pixel rect) waits until every chunk within render distance is
+   * there and meshed, else distant terrain has holes. Null for GUI and HUD regions, outside a world, or with
+   * chunks: false.
+   */
+  static JsonObject awaitWorld(JsonObject body) {
+    if (!Json.bool(body, "chunks", true) || !showsWorld(body.get("region"))) return null;
+    return net.anweisen.agentlens.game.Chunks.awaitJson(
+      Math.clamp(Json.integer(body, "chunkTimeoutMs", 180_000), 1000, 600_000));
+  }
+
+  /** No region is the full frame; a rect can be anywhere on it. */
+  static boolean showsWorld(JsonElement region) {
+    if (region == null || region.isJsonNull() || region.isJsonObject()) return true;
+    for (JsonElement element : region.isJsonArray() ? region.getAsJsonArray() : java.util.List.of(region)) {
+      if (element.isJsonObject() || (element.isJsonPrimitive() && element.getAsString().equals("full"))) return true;
+    }
+    return false;
   }
 
   /** A tooltip follows the hover by a frame or two, a screen follows a click: give named regions time to appear. */
