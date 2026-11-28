@@ -9,7 +9,7 @@ import javax.imageio.ImageIO;
 import net.anweisen.agentlens.http.ApiException;
 import net.anweisen.agentlens.util.Rect;
 
-/** PNG reading and writing, and the pixel helpers the sheet and compose layouts use. */
+/** PNG reading and writing, JPEG writing, and the pixel helpers the sheet and compose layouts use. */
 public final class Images {
 
   private Images() {
@@ -46,6 +46,27 @@ public final class Images {
       Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     } catch (IOException error) {
       throw new ApiException(500, "cannot write " + path + ": " + error.getMessage());
+    }
+  }
+
+  /** Video frames: a JPEG is several times smaller than a PNG and quicker to encode. RGB images only. */
+  public static void writeJpeg(BufferedImage image, Path path, float quality) {
+    javax.imageio.ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+    try {
+      if (path.getParent() != null) Files.createDirectories(path.getParent());
+      Path tmp = path.resolveSibling(path.getFileName() + ".part");
+      try (var stream = ImageIO.createImageOutputStream(tmp.toFile())) {
+        javax.imageio.ImageWriteParam param = writer.getDefaultWriteParam();
+        param.setCompressionMode(javax.imageio.ImageWriteParam.MODE_EXPLICIT);
+        param.setCompressionQuality(quality);
+        writer.setOutput(stream);
+        writer.write(null, new javax.imageio.IIOImage(image, null, null), param);
+      }
+      Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    } catch (IOException error) {
+      throw new ApiException(500, "cannot write " + path + ": " + error.getMessage());
+    } finally {
+      writer.dispose();
     }
   }
 

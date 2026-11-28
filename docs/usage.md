@@ -104,6 +104,7 @@ agent-lens mc compose --before a.png --after b.png --out ab.png --labels Vorher,
 # sound (see "Sound" below)
 agent-lens mc record start --out shots/jingle.wav [--video hotbar]   # start first, then trigger the sound
 agent-lens mc record stop                                            # jingle.wav + jingle.png (+ jingle.mp4)
+agent-lens mc record start --out ev/take.wav --video --max-ms 200000  # a 3 minute take, 720p MP4 at 10 fps
 
 # anything else
 agent-lens mc api GET /status
@@ -226,12 +227,20 @@ agent-lens mc record stop
 - **`<name>.png`** is the waveform: grid line per tick (labelled every 10), orange markers for the game's sounds
   (`x2` = pitch), red ticks for onsets. Drawn relative to the loudest sample; the header names the real peak. This
   is what goes into a before/after table, with the recording linked next to it.
-- **`--video [region]`** (default `full`) also grabs a frame every `--interval-ticks` (default 2). With ffmpeg
-  (`ffmpeg` on PATH or config `ffmpeg`) the result is `<name>.mp4`, picture and sound aligned by the same clock;
-  without it the frames stay in `<name>.frames/` in the state directory (memory-backed where available; the
-  result names it) and the result says `videoSkipped`.
-- Background music is off (`soundCategory_music` 0), every other category plays. A recording that is not stopped
-  ends itself after 120 s and is discarded. Between recordings nothing is written.
+- **`--video [region]`** (default `full`) also grabs a frame every `--interval-ticks` (default 2, i.e. 10 fps).
+  Frames are JPEG files in `$TMPDIR/agent-lens-<user>/<name>.frames/` (on disk: minutes of frames do not fit a
+  memory-backed state dir). With ffmpeg (config `ffmpeg`, else on PATH, else `~/.local/bin/ffmpeg`) the result is
+  `<name>.mp4`, picture and sound aligned by the same clock, and the frames are deleted; without it they stay (the
+  result names the directory) and the result says `videoSkipped`.
+- **Encoding** (flags of `record start` or `record stop`, stop wins): `--scale 720` (output height, only ever
+  scaled down; `off` keeps the size), `--crf 30` (x264, higher = smaller), `--preset slow`, `--audio-bitrate
+  128k`. H.264 + AAC, yuv420p, `+faststart`, at the recorded rate (20 / `--interval-ticks` fps, no duplicated
+  frames). The result adds `videoMb` and `encode`. Measured for 180 s of 1280x720 world footage with a constantly
+  moving camera at 10 fps: crf 28 11.7 MB, crf 30 9.2 MB, crf 32 7.8 MB (about 2.9 MB of that is the 128k audio).
+- **Length:** `--max-ms` (default 120000, up to 600000). A recording that reaches it ends itself and is kept: the
+  next `record stop` returns it with `cappedAtMs` (stop soon: an idle-out of the client loses the result, not the
+  files). Between recordings nothing is written.
+- Background music is off (`soundCategory_music` 0), every other category plays.
 - Two waveforms of the same scene are never pixel-identical (command timing), so `scene compare` always reports
   a recording as changed: compare the `onsets` and `sounds` of the two manifests.
 

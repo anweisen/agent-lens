@@ -40,8 +40,9 @@ import org.lwjgl.openal.SOFTReopenDevice;
  */
 public final class Recorder {
 
-  private static final long MAX_MS = 120_000;
-  private static final int MAX_FRAMES = 600;
+  public static final long DEFAULT_MAX_MS = 120_000;
+  public static final long LIMIT_MS = 600_000;
+  private static final String FRAME_PATTERN = "frame-%05d.jpg";
   private static final Path NOWHERE = Path.of("/dev/null");
 
   private static final class Session {
@@ -51,6 +52,8 @@ public final class Recorder {
     int rate;
     long clock0;
     long tick0;
+    long maxMs;
+    int maxFrames;
     final List<JsonObject> sounds = new ArrayList<>();
     final List<Analysis.Marker> markers = new ArrayList<>();
     JsonElement region;
@@ -69,6 +72,8 @@ public final class Recorder {
   }
 
   private static volatile Session session;
+  // a recording that reached its maxMs: kept for the next stop
+  private static JsonObject finished;
   private static boolean listening;
 
   private Recorder() {
@@ -146,11 +151,13 @@ public final class Recorder {
     }
   }
 
-  public static synchronized JsonObject start(Path out, JsonElement video, int intervalTicks, int pad) {
+  public static synchronized JsonObject start(Path out, JsonElement video, int intervalTicks, int pad, long maxMs) {
     if (session != null) throw ApiException.conflict("a recording is running: " + session.out + " (record stop)");
     Path link = link();
+    finished = null;
     Session next = new Session();
     next.out = out;
+    next.maxMs = maxMs;
     next.raw = link.resolveSibling(link.getFileName() + ".rec");
     next.device = ClientThread.call(() -> device(Minecraft.getInstance()));
     next.rate = ALC10.alcGetInteger(next.device, ALC10.ALC_FREQUENCY);
@@ -158,10 +165,12 @@ public final class Recorder {
       next.region = video;
       next.pad = pad;
       next.intervalTicks = intervalTicks;
+      next.maxFrames = (int) (maxMs / (intervalTicks * 50L)) + 1;
       String name = out.getFileName().toString();
-      // beside the raw recording, which the launcher keeps in memory-backed state: the frames only live until
-      // the CLI has made the video
-      next.framesDir = link.resolveSibling(name.replaceFirst("\\.[^.]+$", "") + ".frames");
+      // on disk, not in the memory-backed state dir (a few minutes of frames would fill /dev/shm); the frames
+      // only live until the CLI has made the video
+      next.framesDir = Path.of(System.getProperty("java.io.tmpdir"), "agent-lens-" + System.getProperty("user.name"),
+        name.replaceFirst("\\.[^.]+$", "") + ".frames");
       deleteTree(next.framesDir);
     }
     try {
@@ -182,7 +191,7 @@ public final class Recorder {
     JsonObject json = new JsonObject();
     json.addProperty("recording", true);
     json.addProperty("out", out.toString());
-    json.addProperty("maxMs", MAX_MS);
+    json.addProperty("maxMs", maxMs);
     return json;
   }
 
@@ -199,9 +208,9 @@ public final class Recorder {
   private static void work(Session current) {
     long began = System.nanoTime();
     int index = 0;
-    while (!current.stop && System.nanoTime() - began < MAX_MS * 1_000_000L) {
+    while (!current.stop && System.nanoTime() - began < current.maxMs * 1_000_000L) {
       try {
-        if (current.region == null || current.frameError != null || index >= MAX_FRAMES) {
+        if (current.region == null || current.frameError != null || index >= current.maxFrames) {
           Thread.sleep(20);
           continue;
         }
@@ -212,8 +221,8 @@ public final class Recorder {
           : Capture.shot(current.rect.json(), 0);
         long ms = Math.round(current.ms());
         if (current.rect == null) current.rect = shot.rect();
-        Images.writePng(Images.crop(shot.frame(), shot.rect()),
-          current.framesDir.resolve(String.format("frame-%04d.png", index)), false);
+        Images.writeJpeg(Images.crop(shot.frame(), shot.rect()),
+          current.framesDir.resolve(String.format(FRAME_PATTERN, index)), 0.9f);
         current.frameMs.add(ms);
         index++;
       } catch (InterruptedException interrupted) {
@@ -223,9 +232,16 @@ public final class Recorder {
       }
     }
     if (!current.stop) {
-      Lens.LOG.warn("recording {} was not stopped within {} ms, discarded", current.out, MAX_MS);
+      Lens.LOG.warn("recording {} reached its maxMs {} and ended itself", current.out, current.maxMs);
       synchronized (Recorder.class) {
-        if (session == current) end(current);
+        if (session == current) {
+          try {
+            finished = finish(current);
+            finished.addProperty("cappedAtMs", current.maxMs);
+          } catch (RuntimeException error) {
+            Lens.LOG.error("cannot finish recording {}", current.out, error);
+          }
+        }
       }
     }
   }
@@ -253,6 +269,11 @@ public final class Recorder {
 
   public static synchronized JsonObject stop() {
     Session current = session;
+    if (current == null && finished != null) {
+      JsonObject result = finished;
+      finished = null;
+      return result;
+    }
     if (current == null) throw ApiException.conflict("no recording is running (record start --out <file.wav>)");
     current.stop = true;
     try {
@@ -260,6 +281,10 @@ public final class Recorder {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
     }
+    return finish(current);
+  }
+
+  private static JsonObject finish(Session current) {
     long ticks = ClientThread.call(Ticks::client) - current.tick0;
     Wav wav = end(current);
     Analysis analysis = new Analysis(wav);
@@ -287,6 +312,7 @@ public final class Recorder {
       JsonObject frames = new JsonObject();
       frames.addProperty("dir", current.framesDir.toString());
       frames.addProperty("count", current.frameMs.size());
+      frames.addProperty("pattern", FRAME_PATTERN);
       frames.addProperty("intervalTicks", current.intervalTicks);
       if (current.rect != null) frames.add("rect", current.rect.json());
       JsonArray times = new JsonArray();

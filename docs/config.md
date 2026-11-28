@@ -18,7 +18,7 @@ in effect. Paths may start with `~/`.
 | `idleMinutes` | 10 | the client exits after this long without an API request (0 = never) |
 | `port` | 0 | API port on 127.0.0.1, 0 = any free port |
 | `env` | `SDL_VIDEODRIVER=offscreen`, `ALSOFT_DRIVERS=wave` | environment of the client; a key set to `null` is removed. `ALSOFT_DRIVERS=wave` is what `mc record` needs (the mix goes to `/dev/null` unless a recording runs); `"null"` (the string) discards the mix and disables recording |
-| `ffmpeg` | none | ffmpeg binary for the MP4 of `mc record --video`. Without it: `ffmpeg` on PATH; with neither, the frames and the WAV are kept |
+| `ffmpeg` | none | ffmpeg binary for the MP4 of `mc record --video`. Without it: `ffmpeg` on PATH, then `~/.local/bin/ffmpeg`; with none, the frames and the WAV are kept |
 | `jvmArgs`, `gameArgs` | `[]` | extra arguments |
 | `minecraft`, `fabricLoader` | pinned in `cli/core/config.mjs` | versions; the mod is built for the pinned ones |
 

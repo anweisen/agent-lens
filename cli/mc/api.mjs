@@ -9,7 +9,7 @@ import { getSession } from './auth.mjs';
 import { findConflicts } from './conflicts.mjs';
 import { hasLensMod, start, stop, waitReady } from './launcher.mjs';
 import { defaultAuth, resolveServer } from './servers.mjs';
-import { muxRecording } from './video.mjs';
+import { checkEncode, muxRecording, rememberEncodeOptions, takeEncodeOptions } from './video.mjs';
 
 export class ApiError extends Error {}
 
@@ -317,11 +317,14 @@ export function createContext(config, { restart = false, force = false, noStart 
       if (name === 'connect') return connect(context, body, force);
       if (name === 'expect') return expect(context, body);
       if (name === 'shot') body = shotBody(body);
+      const encode = name === 'record' ? takeEncodeOptions(body) : {};
+      if (name === 'record') checkEncode(encode);
       // nothing to leave without a client: a scene that starts with "disconnect" also runs on a stopped one
       if (name === 'disconnect' && !readClient()) return { wasInWorld: false, running: false };
       const result = await context.call(spec.method || 'POST', `/${spec.endpoint || name}`, body,
         { autoStart: !spec.noStart });
-      return name === 'record' && body.action === 'stop' ? muxRecording(config, result) : result;
+      if (name === 'record' && body.action === 'start') rememberEncodeOptions(encode);
+      return name === 'record' && body.action === 'stop' ? muxRecording(config, result, encode) : result;
     },
   };
   return context;

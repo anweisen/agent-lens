@@ -33,8 +33,10 @@ final class RecordApi {
       if (Json.has(body, "chunks")) shot.add("chunks", body.get("chunks"));
       world = CaptureApi.awaitWorld(shot);
     }
+    long maxMs = Json.integer(body, "maxMs", (int) Recorder.DEFAULT_MAX_MS);
+    if (maxMs < 1000 || maxMs > Recorder.LIMIT_MS) throw ApiException.bad("maxMs must be 1000-" + Recorder.LIMIT_MS);
     int pad = Math.max(0, Json.integer(body, "pad", 0));
-    JsonObject started = Recorder.start(Images.outPath(out), video, interval, pad);
+    JsonObject started = Recorder.start(Images.outPath(out), video, interval, pad, maxMs);
     if (world != null) started.add("world", world);
     return started;
   }

@@ -10,7 +10,8 @@ export const defaults = {
   fabricLoader: '0.20.1',
   // java binary; null = JAVA_HOME, then java on PATH, then ~/.jdks
   java: null,
-  // ffmpeg binary for the MP4 of "mc record --video"; null = ffmpeg on PATH (without one, frames and WAV stay)
+  // ffmpeg binary for the MP4 of "mc record --video"; null = ffmpeg on PATH, then ~/.local/bin/ffmpeg (without
+  // one, frames and WAV stay)
   ffmpeg: null,
   // player name of an offline session
   username: 'agent_lens',

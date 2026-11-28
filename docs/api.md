@@ -213,20 +213,22 @@ has no usable Java2D fonts), ASCII only: umlauts are written as ae/oe/ue/ss, oth
 `{file, width, height, cells: [rect, rect], identical}` (`identical`: both inputs have the same pixels). Needs no
 world.
 
-`POST /record`: `{action: "start", out: "<file>.wav", video?: region | true, intervalTicks?: 2, pad?, chunks?}` starts
-recording the game's sound output, `{action: "stop"}` ends it. One recording at a time (409 otherwise).
+`POST /record`: `{action: "start", out: "<file>.wav", video?: region | true, intervalTicks?: 2, maxMs?: 120000, pad?,
+chunks?}` starts recording the game's sound output, `{action: "stop"}` ends it. One recording at a time (409
+otherwise). `maxMs` is 1000-600000; a recording that reaches it ends itself and the next `stop` returns its result
+with `cappedAtMs`.
 
 - Result of `stop`: `{file, image, ticks, durationMs, sampleRate, channels, peakDb, rmsDb, silent, firstSoundMs?,
   lastSoundMs?, onsets: [{ms, db}], sounds: [{ms, tick, id, file, source, volume, pitch, pos | relative}]}`, with
-  `video` also `frames: {dir, count, intervalTicks, rect, ms: [...], error?}` (PNG files `frame-0000.png`, ... and
-  the time of each in the recording; the CLI turns them into an MP4 and removes the directory).
+  `video` also `frames: {dir, count, pattern, intervalTicks, rect, ms: [...], error?}` (JPEG files `frame-00000.jpg`,
+  ... named by `pattern`, in `<java.io.tmpdir>/agent-lens-<user>/<name>.frames`, and the time of each in the
+  recording; the CLI turns them into an MP4 and removes the directory).
 - `image` is the waveform picture `<file>.png`. Levels are dBFS; an onset is a rise of at least 10 dB above -45 dB.
 - How it works: the client runs OpenAL Soft on its wave-writer backend (`ALSOFT_DRIVERS=wave`), whose output file
   is a symlink to `/dev/null`. `start` points the link at a real file and reopens the device, `stop` points it
   back; all times are read from the device's sample clock (`ALC_SOFT_device_clock`), one mixer period is 5.3 ms.
   With `ALSOFT_DRIVERS=null` in the config `env`, `record` answers 409.
-- While a recording runs the client keeps its full frame rate and does not idle out; after 120 s without `stop`
-  it is discarded.
+- While a recording runs the client keeps its full frame rate and does not idle out.
 
 ## Reproducible shots
 
