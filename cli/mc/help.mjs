@@ -62,7 +62,8 @@ capture
   compose --before FILE --after FILE --out FILE [--labels Vorher,Nachher] [--layout row|column] [--scale N]
   record start --out FILE.wav [--video [REGION]] [--interval-ticks N] [--max-ms N]    sound (and frames) from now on
   record stop       FILE.wav + waveform FILE.png (+ FILE.mp4 with ffmpeg); prints onsets and the sounds played
-          MP4 flags (start or stop): --scale 720|off --crf 30 --preset slow --audio-bitrate 128k
+          MP4 flags (start or stop): --target-mb 9 (two-pass to that size) | --crf N, --trim FROM-TO (s: 30-200,
+          -168), --scale 720|off --preset slow --audio-bitrate 96k
 
 scenes
   scene run <scene.json> --out <dir> [--server NAME] [--from STEP] [--keep-going] [--restart] [--force]

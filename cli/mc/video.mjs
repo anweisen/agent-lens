@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { expandHome, paths } from '../core/paths.mjs';
 
-// evidence defaults: a few minutes of game footage at 720p stay a few MB
-export const ENCODE_DEFAULTS = { scale: 720, crf: 30, preset: 'slow', audioBitrate: '128k' };
+// evidence defaults: two-pass to a size a forge accepts (OneDev takes about 10 MB); --crf is the explicit override
+export const ENCODE_DEFAULTS = { scale: 720, targetMb: 9, crf: null, trim: null, preset: 'slow', audioBitrate: '96k' };
 const ENCODE_KEYS = Object.keys(ENCODE_DEFAULTS);
 
 const executable = file => {
@@ -61,15 +61,49 @@ function savedEncodeOptions() {
   }
 }
 
-// throws on a bad flag; called before the recording starts or stops, so a typo never costs a take
+const OFF = /^(0|off|none|false)$/i;
+
+// "30-200", "-168" (from the start), "30-" (to the end), in seconds
+function parseTrim(raw) {
+  if (raw === null || raw === undefined || OFF.test(String(raw))) return null;
+  const match = /^(\d+(?:\.\d+)?)?-(\d+(?:\.\d+)?)?$/.exec(String(raw));
+  const from = Number(match?.[1] ?? 0);
+  const to = match?.[2] === undefined ? null : Number(match[2]);
+  if (!match || (!match[1] && !match[2]) || (to !== null && to <= from)) {
+    throw new Error('--trim must be FROM-TO in seconds: 30-200, -168 or 30-');
+  }
+  return { from, to };
+}
+
+// throws on a bad flag; called before the recording starts or stops, so a typo never costs a take.
+// An explicit --crf switches the size target off.
 export function checkEncode(given) {
   const options = { ...ENCODE_DEFAULTS, ...given };
-  const crf = Number(options.crf);
+  const explicitCrf = options.crf !== null && options.crf !== undefined && !OFF.test(String(options.crf));
+  const crf = explicitCrf ? Number(options.crf) : 30;
   if (!Number.isInteger(crf) || crf < 0 || crf > 51) throw new Error('--crf must be an integer 0-51');
-  const scale = /^(0|off|none|false)$/i.test(String(options.scale)) ? 0 : Number(options.scale);
+  const noTarget = explicitCrf || options.targetMb === null || OFF.test(String(options.targetMb));
+  const targetMb = noTarget ? null : Number(options.targetMb);
+  if (targetMb !== null && !(targetMb > 0)) throw new Error('--target-mb must be a size in MB, or off');
+  if (explicitCrf && 'targetMb' in given && given.targetMb !== null && !OFF.test(String(given.targetMb))) {
+    throw new Error('--crf and --target-mb exclude each other');
+  }
+  const scale = OFF.test(String(options.scale)) ? 0 : Number(options.scale);
   if (!Number.isInteger(scale) || scale < 0) throw new Error('--scale must be a height in pixels, or off');
   if (!/^\d+k?$/i.test(String(options.audioBitrate))) throw new Error('--audio-bitrate must look like 128k');
-  return { crf, scale, preset: String(options.preset), audioBitrate: String(options.audioBitrate) };
+  return {
+    ...(targetMb === null ? { crf } : { targetMb }),
+    scale, trim: parseTrim(options.trim), preset: String(options.preset), audioBitrate: String(options.audioBitrate),
+  };
+}
+
+const kbps = rate => (/k$/i.test(rate) ? Number(rate.slice(0, -1)) : Number(rate) / 1000);
+
+// 5 % below the target for the container and the rate control's overshoot; never below 80k of picture
+// (the target then cannot be met: the result says so), never above 4000k (no visible gain at 720p)
+export function videoKbps(targetMb, seconds, audioBitrate) {
+  const totalKbps = (targetMb * 8e3 * 0.95) / seconds;
+  return Math.round(Math.min(4000, Math.max(80, totalKbps - kbps(audioBitrate))));
 }
 
 export function videoFilter({ scale }, fps) {
@@ -81,12 +115,21 @@ export function videoFilter({ scale }, fps) {
   return filters.join(',');
 }
 
-export function ffmpegArgs(list, wav, video, options, fps) {
+// one ffmpeg run per entry: crf in one, or a two-pass at a bitrate (pass 1 without sound, to /dev/null)
+export function ffmpegRuns(list, wav, video, options, fps, { rateKbps, passlog } = {}) {
+  const input = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-i', wav];
+  const trim = options.trim
+    ? ['-ss', String(options.trim.from), ...(options.trim.to === null ? [] : ['-to', String(options.trim.to)])]
+    : [];
+  const picture = ['-map', '0:v', '-vf', videoFilter(options, fps), '-r', fps, '-c:v', 'libx264',
+    '-preset', options.preset, '-pix_fmt', 'yuv420p'];
+  const sound = ['-map', '1:a', '-c:a', 'aac', '-b:a', options.audioBitrate, '-movflags', '+faststart', video];
+  if (!rateKbps) return [[...input, ...trim, ...picture, '-crf', String(options.crf), ...sound]];
+  const rate = ['-b:v', `${rateKbps}k`, '-maxrate', `${rateKbps * 2}k`, '-bufsize', `${rateKbps * 4}k`,
+    '-passlogfile:v', passlog];
   return [
-    '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-i', wav,
-    '-vf', videoFilter(options, fps), '-r', fps, '-c:v', 'libx264', '-preset', options.preset,
-    '-crf', String(options.crf), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', options.audioBitrate,
-    '-movflags', '+faststart', video,
+    [...input, ...trim, ...picture, ...rate, '-pass:v', '1', '-an', '-f', 'null', '/dev/null'],
+    [...input, ...trim, ...picture, ...rate, '-pass:v', '2', ...sound],
   ];
 }
 
@@ -94,7 +137,11 @@ export function ffmpegArgs(list, wav, video, options, fps) {
 // Adds `video` (or `videoSkipped` with the reason).
 export function muxRecording(config, result, given = {}) {
   const frames = result.frames;
-  const options = checkEncode({ ...savedEncodeOptions(), ...given });
+  const saved = savedEncodeOptions();
+  // stop wins, also across the two modes
+  if ('crf' in given) delete saved.targetMb;
+  if ('targetMb' in given) delete saved.crf;
+  const options = checkEncode({ ...saved, ...given });
   if (!frames?.count) return result;
   const ffmpeg = findFfmpeg(config);
   if (!ffmpeg) {
@@ -121,13 +168,34 @@ export function muxRecording(config, result, given = {}) {
   const video = result.file.replace(/\.wav$/i, '.mp4');
   // the recorded rate (one frame every intervalTicks game ticks): no duplicated frames
   const fps = `20/${frames.intervalTicks || 2}`;
-  const run = spawnSync(ffmpeg, ffmpegArgs(list, result.file, video, options, fps), { encoding: 'utf8' });
-  if (run.status !== 0) {
-    const reason = (run.stderr || run.error?.message || `exit ${run.status}`).trim().split('\n').slice(-3).join(' | ');
-    return { ...result, videoSkipped: `ffmpeg failed: ${reason}` };
+  const fullSeconds = result.durationMs / 1000;
+  const seconds = Math.min(options.trim?.to ?? fullSeconds, fullSeconds) - (options.trim?.from ?? 0);
+  if (seconds <= 0) return { ...result, videoSkipped: `--trim starts after the end (${fullSeconds} s)` };
+  const encodeWith = (runOptions, rate) => {
+    const passlog = path.join(frames.dir, 'x264-pass');
+    for (const args of ffmpegRuns(list, result.file, video, runOptions, fps, { rateKbps: rate, passlog })) {
+      const run = spawnSync(ffmpeg, args, { encoding: 'utf8', cwd: frames.dir });
+      if (run.status !== 0) {
+        return (run.stderr || run.error?.message || `exit ${run.status}`).trim().split('\n').slice(-3).join(' | ');
+      }
+    }
+    return null;
+  };
+  // a target first tries crf 30: a short take or a small region then stays as small as it can be, and only
+  // what does not fit pays for the two passes
+  let rateKbps;
+  let failed = encodeWith({ ...options, crf: options.crf ?? 30 });
+  if (!failed && options.targetMb && fs.statSync(video).size > options.targetMb * 1e6) {
+    rateKbps = videoKbps(options.targetMb, seconds, options.audioBitrate);
+    failed = encodeWith(options, rateKbps);
   }
+  if (failed) return { ...result, videoSkipped: `ffmpeg failed: ${failed}` };
   fs.rmSync(frames.dir, { recursive: true, force: true });
   const { dir, ms, pattern: _, ...kept } = frames;
-  const bytes = fs.statSync(video).size;
-  return { ...result, video, videoMb: Math.round(bytes / 1e5) / 10, encode: options, frames: kept };
+  const videoMb = Math.round(fs.statSync(video).size / 1e5) / 10;
+  const encode = { ...options, ...(rateKbps ? { videoKbps: rateKbps } : { crf: options.crf ?? 30 }),
+    seconds: Math.round(seconds * 10) / 10 };
+  const over = options.targetMb && videoMb > options.targetMb
+    ? { videoWarning: `${videoMb} MB is over --target-mb ${options.targetMb}: --trim it or lower --scale` } : {};
+  return { ...result, video, videoMb, encode, ...over, frames: kept };
 }

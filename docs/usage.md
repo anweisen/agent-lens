@@ -104,7 +104,8 @@ agent-lens mc compose --before a.png --after b.png --out ab.png --labels Vorher,
 # sound (see "Sound" below)
 agent-lens mc record start --out shots/jingle.wav [--video hotbar]   # start first, then trigger the sound
 agent-lens mc record stop                                            # jingle.wav + jingle.png (+ jingle.mp4)
-agent-lens mc record start --out ev/take.wav --video --max-ms 200000  # a 3 minute take, 720p MP4 at 10 fps
+agent-lens mc record start --out ev/take.wav --video --max-ms 200000  # a 3 minute take, 720p MP4 at 10 fps, <= 9 MB
+agent-lens mc record stop --trim -168                                # keep the first 168 s only
 
 # anything else
 agent-lens mc api GET /status
@@ -232,11 +233,18 @@ agent-lens mc record stop
   memory-backed state dir). With ffmpeg (config `ffmpeg`, else on PATH, else `~/.local/bin/ffmpeg`) the result is
   `<name>.mp4`, picture and sound aligned by the same clock, and the frames are deleted; without it they stay (the
   result names the directory) and the result says `videoSkipped`.
-- **Encoding** (flags of `record start` or `record stop`, stop wins): `--scale 720` (output height, only ever
-  scaled down; `off` keeps the size), `--crf 30` (x264, higher = smaller), `--preset slow`, `--audio-bitrate
-  128k`. H.264 + AAC, yuv420p, `+faststart`, at the recorded rate (20 / `--interval-ticks` fps, no duplicated
-  frames). The result adds `videoMb` and `encode`. Measured for 180 s of 1280x720 world footage with a constantly
-  moving camera at 10 fps: crf 28 11.7 MB, crf 30 9.2 MB, crf 32 7.8 MB (about 2.9 MB of that is the 128k audio).
+- **Encoding** (flags of `record start` or `record stop`, stop wins): by default the MP4 is sized for a forge
+  upload: `--target-mb 9` (OneDev takes about 10 MB) first encodes at crf 30 and keeps that when it fits (short
+  takes, small regions); otherwise a two-pass x264 encode whose video bitrate is the target (minus 5 % for the
+  container and overshoot) spread over the length, minus the audio. `--crf N` (x264, higher =
+  smaller) switches to a constant quality of unknown size; `--target-mb off` is `--crf 30`. `--trim FROM-TO` in
+  seconds (`30-200`, `-168`, `30-`) cuts the take first, so a tail spent back in game costs no bitrate. Also
+  `--scale 720` (output height, only ever scaled down; `off` keeps the size), `--preset slow`, `--audio-bitrate
+  96k`. H.264 + AAC, yuv420p, `+faststart`, at the recorded rate (20 / `--interval-ticks` fps, no duplicated
+  frames). The result adds `videoMb` and `encode` (with `videoKbps`), and `videoWarning` when the file is still over
+  the target (the bitrate floor is 80k: trim or scale down). Measured on a real 240 s cinematic take (1280x720,
+  10 fps, moving camera, text overlays): target 9 gives 8.6 MB at 189k video with the text readable; `-168` 8.6 MB
+  at 311k; 60 s 8.6 MB at 1044k; 10 s 2.7 MB (crf 30 fits); `--crf 30` 33 MB. 240 s take about 35 s to encode.
 - **Length:** `--max-ms` (default 120000, up to 600000). A recording that reaches it ends itself and is kept: the
   next `record stop` returns it with `cappedAtMs` (stop soon: an idle-out of the client loses the result, not the
   files). Between recordings nothing is written.
