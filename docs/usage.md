@@ -104,7 +104,7 @@ agent-lens mc compose --before a.png --after b.png --out ab.png --labels Vorher,
 # sound (see "Sound" below)
 agent-lens mc record start --out shots/jingle.wav [--video hotbar]   # start first, then trigger the sound
 agent-lens mc record stop                                            # jingle.wav + jingle.png (+ jingle.mp4)
-agent-lens mc record start --out ev/take.wav --video --max-ms 200000  # a 3 minute take, 720p MP4 at 10 fps, <= 9 MB
+agent-lens mc record start --out ev/take.wav --video --expect-ms 180000  # a 3 minute take: planned MP4 <= 9 MB
 agent-lens mc record stop --trim -168                                # keep the first 168 s only
 
 # anything else
@@ -228,29 +228,63 @@ agent-lens mc record stop
 - **`<name>.png`** is the waveform: grid line per tick (labelled every 10), orange markers for the game's sounds
   (`x2` = pitch), red ticks for onsets. Drawn relative to the loudest sample; the header names the real peak. This
   is what goes into a before/after table, with the recording linked next to it.
-- **`--video [region]`** (default `full`) also grabs a frame every `--interval-ticks` (default 2, i.e. 10 fps).
-  Frames are JPEG files in `$TMPDIR/agent-lens-<user>/<name>.frames/` (on disk: minutes of frames do not fit a
-  memory-backed state dir). With ffmpeg (config `ffmpeg`, else on PATH, else `~/.local/bin/ffmpeg`) the result is
+- **`--video [region]`** (default `full`) also grabs a frame every `--interval-ticks`. Unset, the expected length
+  picks it (`--expect-ms`, else `--max-ms`, else 120 s): 1 (20 fps) for takes up to about 40 s, else 2 (10 fps).
+  The start result names it under `capture`. Frames are JPEG files in `/agent-lens-<user>/<name>.frames/`
+  (on disk: a 600 s take at 10 fps is about 1 GB, all of a typical 1 GiB `/dev/shm`). The stop result's `frames`
+  says what was reached: `fps` vs `askedFps`, `maxGapMs`, `grabMsAvg`, `renderFps`. With ffmpeg (config `ffmpeg`, else on PATH, else `~/.local/bin/ffmpeg`) the result is
   `<name>.mp4`, picture and sound aligned by the same clock, and the frames are deleted; without it they stay (the
   result names the directory) and the result says `videoSkipped`.
 - **Encoding** (flags of `record start` or `record stop`, stop wins): by default the MP4 is sized for a forge
-  upload: `--target-mb 9` (OneDev takes about 10 MB) first encodes at crf 30 and keeps that when it fits (short
-  takes, small regions); otherwise a two-pass x264 encode whose video bitrate is the target (minus 5 % for the
-  container and overshoot) spread over the length, minus the audio. `--crf N` (x264, higher =
-  smaller) switches to a constant quality of unknown size; `--target-mb off` is `--crf 30`. `--trim FROM-TO` in
-  seconds (`30-200`, `-168`, `30-`) cuts the take first, so a tail spent back in game costs no bitrate. Also
-  `--scale 720` (output height, only ever scaled down; `off` keeps the size), `--preset slow`, `--audio-bitrate
-  96k`. H.264 + AAC, yuv420p, `+faststart`, at the recorded rate (20 / `--interval-ticks` fps, no duplicated
-  frames). The result adds `videoMb` and `encode` (with `videoKbps`), and `videoWarning` when the file is still over
-  the target (the bitrate floor is 80k: trim or scale down). Measured on a real 240 s cinematic take (1280x720,
-  10 fps, moving camera, text overlays): target 9 gives 8.6 MB at 189k video with the text readable; `-168` 8.6 MB
-  at 311k; 60 s 8.6 MB at 1044k; 10 s 2.7 MB (crf 30 fits); `--crf 30` 33 MB. 240 s take about 35 s to encode.
-- **Length:** `--max-ms` (default 120000, up to 600000). A recording that reaches it ends itself and is kept: the
+  upload, `--target-mb 9` (OneDev takes about 10 MB). It first encodes at crf 30 at the recorded size and rate and
+  keeps that when it fits (short takes, small regions; the encode stops at the target size otherwise, so a long
+  take loses little time). Else the **planner** picks a two-pass x264 encode from the bitrate the target leaves
+  (target minus 5 %, spread over the length, minus the audio): height, frame rate, preset, tune and audio bitrate,
+  see "Recording size and quality" below. `--crf N` (x264, higher = smaller) switches to a constant quality of
+  unknown size; `--target-mb off` is `--crf 30`. `--trim FROM-TO` in seconds (`30-200`, `-168`, `30-`) cuts the
+  take first, so a tail spent back in game costs no bitrate. Overrides of the plan: `--scale H|off` (only ever
+  down), `--fps 20|10|6.7`, `--preset P`, `--tune animation|none|...`, `--audio-bitrate 96k`. H.264 + AAC,
+  yuv420p, `+faststart`. The result adds `videoMb` and `encode` (`mode` crf or two-pass, `height`, `fps`,
+  `videoKbps`, `audioBitrate`, `preset`, `tune`, `bppf`, `predictedMb`), and `videoWarning` when the file is still
+  over the target (the bitrate floor is 40k: trim or scale down).
+- **Length:** `--max-ms` (default 120000, up to 600000; `--expect-ms N` sets it to 1.2 N + 10 s). A recording that reaches it ends itself and is kept: the
   next `record stop` returns it with `cappedAtMs` (stop soon: an idle-out of the client loses the result, not the
   files). Between recordings nothing is written.
 - Background music is off (`soundCategory_music` 0), every other category plays.
 - Two waveforms of the same scene are never pixel-identical (command timing), so `scene compare` always reports
   a recording as changed: compare the `onsets` and `sounds` of the two manifests.
+
+### Recording size and quality
+
+The planner (`PLAN` in `cli/mc/video.mjs`) works in bits per pixel and frame (bppf) at the output size and rate, so
+it fits any region. Its thresholds come from VMAF on a real 168 s cinematic take (1280x720, 10 fps, text cards and a
+night camera flight), scored at the 800 px PR embed width and fullscreen, two-pass x264 (~ = interpolated
+between measured rates). For a full-window take and the default 9 MB:
+
+| length | encode | VMAF 800 px / fullscreen |
+|---|---|---|
+| up to ~40 s | 20 fps capture; crf 30 when it fits, else 720p 20 fps slow | |
+| 60 s | 720p 10 fps, 1044k, slow | 95.7 / 91.9 |
+| 120 s | 720p, 474k, veryslow | 87.9 / 79.8 |
+| 180 s | 540p, 284k, veryslow | ~82 / 67 |
+| 240 s | 480p, 221k, aac 64k | ~77 / 60 |
+| 300 s | 480p, 164k, aac 64k | ~70 / 53 |
+| 420 s | 360p, 99k, aac 64k | ~60 / 42 |
+| 600 s | 360p, 66k, aac 48k | 50.7 / 34.6 |
+
+- **Height:** the largest of 720/540/480/360 whose bppf reaches its floor (0.050 / 0.048 / 0.0366), chosen by the
+  mean of both scores. At the same bits a smaller picture wins once the rate is low: 300k gave 720p 79.2/69.3,
+  540p 83.1/67.9; 132k gave 540p 63.4/48.2, 360p 68.2/49.6. Text cards stay readable at 360p (GUI scale 2).
+- **Frame rate:** 20 fps only from bppf 0.085 (takes up to ~40 s): scored on the shared frames, a 20 fps encode
+  lost 3-4 VMAF per frame at 1.5x the bits; smoothness is its only gain. 6.7 fps is never chosen: dropping every
+  third frame lost 15-25 VMAF at every rate.
+- **Preset:** veryslow + tune animation below bppf 0.1 (+1.3 to +1.6 VMAF over slow at 90k-300k, p5 +4); above it
+  slow (+0.5 at 1044k, 2.5x faster). Tune animation helped at every rate, tune film / aq-mode 3 / long keyint not.
+  A 600 s take encodes in about a minute.
+- **Audio:** AAC 96k while the target leaves 300k or more in total, 64k from 160k, else 48k (64k instead of 96k
+  bought ~1.8 VMAF at 168 s). H.264 + AAC only: HEVC/AV1 scored higher but do not play inline everywhere.
+- End to end on the real 240 s take: the old default (720p slow, 189k) 73.6 / 63.4 (5th percentile 32 / 16), the
+  plan (480p veryslow animation, 221k + aac 64k) 85.5 / 70.3 (57 / 35), 8.64 MB each.
 
 ## Servers and the production guard
 

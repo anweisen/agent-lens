@@ -220,9 +220,12 @@ with `cappedAtMs`.
 
 - Result of `stop`: `{file, image, ticks, durationMs, sampleRate, channels, peakDb, rmsDb, silent, firstSoundMs?,
   lastSoundMs?, onsets: [{ms, db}], sounds: [{ms, tick, id, file, source, volume, pitch, pos | relative}]}`, with
-  `video` also `frames: {dir, count, pattern, intervalTicks, rect, ms: [...], error?}` (JPEG files `frame-00000.jpg`,
-  ... named by `pattern`, in `<java.io.tmpdir>/agent-lens-<user>/<name>.frames`, and the time of each in the
-  recording; the CLI turns them into an MP4 and removes the directory).
+  `video` also `frames: {dir, count, pattern, intervalTicks, rect, ms: [...], grabbers, queuePeak, queueWaitMs,
+  grabMsAvg, grabMsMax, renderFps, error?}` (JPEG files `frame-00000.jpg`, ... named by `pattern`, in
+  `<java.io.tmpdir>/agent-lens-<user>/<name>.frames`, and the time of each in the recording; the CLI turns them into
+  an MP4 and removes the directory). A grab takes about three rendered frames (`grabMsAvg` ~52 ms at 60 fps), so
+  `intervalTicks: 1` runs two grab threads on alternating ticks; JPEGs are written by a third thread behind a
+  queue of 12 frames (`queuePeak`, `queueWaitMs`: how far it fell behind). A late grab skips the ticks it missed.
 - `image` is the waveform picture `<file>.png`. Levels are dBFS; an onset is a rise of at least 10 dB above -45 dB.
 - How it works: the client runs OpenAL Soft on its wave-writer backend (`ALSOFT_DRIVERS=wave`), whose output file
   is a symlink to `/dev/null`. `start` points the link at a real file and reopens the device, `stop` points it

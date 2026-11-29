@@ -60,10 +60,14 @@ capture
           regions give their union. Chat lines are left out unless a region is chat (or --chat true).
   frames <region> --count N --interval-ticks N --out FILE --format gif|sheet|png-sequence [--columns N]
   compose --before FILE --after FILE --out FILE [--labels Vorher,Nachher] [--layout row|column] [--scale N]
-  record start --out FILE.wav [--video [REGION]] [--interval-ticks N] [--max-ms N]    sound (and frames) from now on
+  record start --out FILE.wav [--video [REGION]] [--expect-ms N] [--interval-ticks N] [--max-ms N]
+          sound (and frames) from now on; --expect-ms = planned length: sets --max-ms (1.2x + 10 s) and, with
+          --video, the capture rate (20 fps for takes up to about 40 s, else 10 fps)
   record stop       FILE.wav + waveform FILE.png (+ FILE.mp4 with ffmpeg); prints onsets and the sounds played
-          MP4 flags (start or stop): --target-mb 9 (two-pass to that size) | --crf N, --trim FROM-TO (s: 30-200,
-          -168), --scale 720|off --preset slow --audio-bitrate 96k
+          MP4 flags (start or stop): --target-mb 9 (crf 30 if it fits, else a planned two-pass: height 720/540/480,
+          fps, preset, tune and audio chosen by bits per pixel) | --crf N, --trim FROM-TO (s: 30-200, -168);
+          overrides of the plan: --scale H|off --fps 20|10|6.7 --preset P --tune animation|none --audio-bitrate 96k
+          the result's encode names the plan (predictedMb vs videoMb), frames the reached fps and maxGapMs
 
 scenes
   scene run <scene.json> --out <dir> [--server NAME] [--from STEP] [--keep-going] [--restart] [--force]

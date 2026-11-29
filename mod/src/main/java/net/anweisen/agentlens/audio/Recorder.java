@@ -13,6 +13,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import net.anweisen.agentlens.capture.Capture;
 import net.anweisen.agentlens.capture.Images;
@@ -44,6 +47,16 @@ public final class Recorder {
   public static final long LIMIT_MS = 600_000;
   private static final String FRAME_PATTERN = "frame-%05d.jpg";
   private static final Path NOWHERE = Path.of("/dev/null");
+  // grabbed frames waiting for the JPEG writer: about 3.7 MB each at 720p
+  private static final int QUEUE = 12;
+
+  // slot: the frame's place on the tick grid (interval ticks from the start); files are named by it until finish
+  private record Pending(Capture.Frame frame, Rect rect, long ms, long slot) {
+  }
+
+  private static final Pending DONE = new Pending(null, null, 0, -1);
+  // a grab takes about three rendered frames (about 52 ms at 60 fps): every tick needs two grabs in flight
+  private static final int GRABBERS_AT_EVERY_TICK = 2;
 
   private static final class Session {
     Path out;
@@ -52,6 +65,7 @@ public final class Recorder {
     int rate;
     long clock0;
     long tick0;
+    long frame0;
     long maxMs;
     int maxFrames;
     final List<JsonObject> sounds = new ArrayList<>();
@@ -60,11 +74,33 @@ public final class Recorder {
     int pad;
     int intervalTicks;
     Path framesDir;
-    Rect rect;
-    final List<Long> frameMs = new ArrayList<>();
-    String frameError;
+    volatile Rect rect;
+    // written frames as {slot, ms}
+    final List<long[]> written = new ArrayList<>();
+    volatile String frameError;
     Thread worker;
+    final List<Thread> helpers = new ArrayList<>();
+    int grabbers = 1;
+    Thread writer;
+    final BlockingQueue<Pending> pending = new ArrayBlockingQueue<>(QUEUE);
+    int grabbed;
+    int queuePeak;
+    long queueWaitMs;
+    long grabMs;
+    long grabMsMax;
     volatile boolean stop;
+
+    synchronized boolean full() {
+      return grabbed >= maxFrames;
+    }
+
+    synchronized void count(long grabMillis, long waitMillis, int queued) {
+      grabbed++;
+      grabMs += grabMillis;
+      grabMsMax = Math.max(grabMsMax, grabMillis);
+      queueWaitMs += waitMillis;
+      queuePeak = Math.max(queuePeak, queued);
+    }
 
     double ms() {
       return (SOFTDeviceClock.alcGetInteger64vSOFT(device, SOFTDeviceClock.ALC_DEVICE_CLOCK_SOFT) - clock0) / 1e6;
@@ -167,8 +203,8 @@ public final class Recorder {
       next.intervalTicks = intervalTicks;
       next.maxFrames = (int) (maxMs / (intervalTicks * 50L)) + 1;
       String name = out.getFileName().toString();
-      // on disk, not in the memory-backed state dir (a few minutes of frames would fill /dev/shm); the frames
-      // only live until the CLI has made the video
+      // on disk, not in the memory-backed state dir: a 600 s take at 10 fps is about 1 GB of JPEGs, all of a
+      // typical 1 GiB /dev/shm. The frames only live until the CLI has made the video
       next.framesDir = Path.of(System.getProperty("java.io.tmpdir"), "agent-lens-" + System.getProperty("user.name"),
         name.replaceFirst("\\.[^.]+$", "") + ".frames");
       deleteTree(next.framesDir);
@@ -182,12 +218,26 @@ public final class Recorder {
     }
     next.clock0 = SOFTDeviceClock.alcGetInteger64vSOFT(next.device, SOFTDeviceClock.ALC_DEVICE_CLOCK_SOFT);
     next.tick0 = ClientThread.call(Ticks::client);
+    next.frame0 = ClientThread.frame();
     // counts as a running request: full frame rate, no idle shutdown
     Lens.requestBegin();
     session = next;
     next.worker = new Thread(() -> work(next), "lens-record");
     next.worker.setDaemon(true);
+    if (next.region != null) {
+      next.writer = new Thread(() -> write(next), "lens-record-jpeg");
+      next.writer.setDaemon(true);
+      next.writer.start();
+      next.grabbers = intervalTicks == 1 ? GRABBERS_AT_EVERY_TICK : 1;
+      for (int lane = 1; lane < next.grabbers; lane++) {
+        int own = lane;
+        Thread helper = new Thread(() -> grab(next, own), "lens-record-" + own);
+        helper.setDaemon(true);
+        next.helpers.add(helper);
+      }
+    }
     next.worker.start();
+    next.helpers.forEach(Thread::start);
     JsonObject json = new JsonObject();
     json.addProperty("recording", true);
     json.addProperty("out", out.toString());
@@ -204,32 +254,23 @@ public final class Recorder {
     reopen(device);
   }
 
-  /** Grabs the video frames at exact tick offsets, and ends a recording nobody stopped. */
+  /** Grabs lane 0 of the video frames, and ends a recording nobody stopped. */
   private static void work(Session current) {
-    long began = System.nanoTime();
-    int index = 0;
-    while (!current.stop && System.nanoTime() - began < current.maxMs * 1_000_000L) {
+    grab(current, 0);
+    for (Thread helper : current.helpers) {
       try {
-        if (current.region == null || current.frameError != null || index >= current.maxFrames) {
-          Thread.sleep(20);
-          continue;
-        }
-        long target = current.tick0 + (long) index * current.intervalTicks;
-        ClientThread.awaitUntil(() -> current.stop || Ticks.client() >= target, 10_000, "client tick " + target);
-        if (current.stop) break;
-        Capture.Shot shot = current.rect == null ? Capture.shot(current.region, current.pad)
-          : Capture.shot(current.rect.json(), 0);
-        long ms = Math.round(current.ms());
-        if (current.rect == null) current.rect = shot.rect();
-        Images.writeJpeg(Images.crop(shot.frame(), shot.rect()),
-          current.framesDir.resolve(String.format(FRAME_PATTERN, index)), 0.9f);
-        current.frameMs.add(ms);
-        index++;
+        helper.join(40_000);
       } catch (InterruptedException interrupted) {
+        current.helpers.forEach(Thread::interrupt);
+        if (current.writer != null) current.writer.interrupt();
         return;
-      } catch (RuntimeException error) {
-        current.frameError = String.valueOf(error.getMessage());
       }
+    }
+    try {
+      if (current.writer != null) current.pending.offer(DONE, 30, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      current.writer.interrupt();
+      return;
     }
     if (!current.stop) {
       Lens.LOG.warn("recording {} reached its maxMs {} and ended itself", current.out, current.maxMs);
@@ -243,6 +284,109 @@ public final class Recorder {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Grabs the frames of one lane at exact tick offsets: slots lane, lane + grabbers, ... With two lanes two grabs
+   * are in flight, so every tick gets a frame although one grab takes longer than a tick.
+   */
+  private static void grab(Session current, int lane) {
+    long began = System.nanoTime();
+    int stride = current.grabbers;
+    long slot = lane;
+    while (!current.stop && System.nanoTime() - began < current.maxMs * 1_000_000L) {
+      try {
+        // the first frame of lane 0 fixes the region for all
+        if (current.region == null || current.frameError != null || current.full()
+          || (lane > 0 && current.rect == null)) {
+          Thread.sleep(lane > 0 && current.rect == null ? 5 : 20);
+          continue;
+        }
+        long target = current.tick0 + slot * current.intervalTicks;
+        ClientThread.awaitUntil(() -> current.stop || Ticks.client() >= target, 10_000, "client tick " + target);
+        if (current.stop) break;
+        long grabFrom = System.nanoTime();
+        Capture.Shot shot = current.rect == null ? Capture.shot(current.region, current.pad)
+          : Capture.shot(current.rect.json(), 0);
+        long ms = Math.round(current.ms());
+        long grabMillis = (System.nanoTime() - grabFrom) / 1_000_000;
+        if (current.rect == null) current.rect = shot.rect();
+        // the JPEG is written on its own thread, so the next grab is not late by its 13-20 ms
+        long waitFrom = System.nanoTime();
+        current.pending.put(new Pending(shot.frame(), shot.rect(), ms, slot));
+        current.count(grabMillis, (System.nanoTime() - waitFrom) / 1_000_000, current.pending.size());
+        // a grab that took longer than its lane's turn skips the slots it missed instead of grabbing them back to
+        // back (a racy read of a counter that only grows, without a round trip to the client thread)
+        long now = (Ticks.client() - current.tick0) / current.intervalTicks;
+        slot += stride;
+        if (now > slot) slot += (now - slot + stride - 1) / stride * stride;
+      } catch (InterruptedException interrupted) {
+        return;
+      } catch (RuntimeException error) {
+        current.frameError = String.valueOf(error.getMessage());
+      }
+    }
+  }
+
+  /** Writes the grabbed frames until the grab loops have ended; each file is named by its slot. */
+  private static void write(Session current) {
+    while (true) {
+      Pending next;
+      try {
+        next = current.pending.take();
+      } catch (InterruptedException interrupted) {
+        return;
+      }
+      if (next == DONE) return;
+      if (current.frameError != null) continue;
+      try {
+        Images.writeJpeg(Images.crop(next.frame(), next.rect()),
+          current.framesDir.resolve(String.format(FRAME_PATTERN, next.slot())), 0.9f);
+        synchronized (current.written) {
+          current.written.add(new long[] {next.slot(), next.ms()});
+        }
+      } catch (RuntimeException error) {
+        current.frameError = String.valueOf(error.getMessage());
+      }
+    }
+  }
+
+  /** Renames the frames to 0, 1, 2, ... in slot order (what the CLI reads); returns their times. */
+  private static List<Long> renumber(Session current) {
+    List<long[]> frames;
+    synchronized (current.written) {
+      frames = new ArrayList<>(current.written);
+    }
+    frames.sort(Comparator.comparingLong(frame -> frame[0]));
+    List<Long> times = new ArrayList<>();
+    // slots only grow faster than indexes, so a target name is never a file still to be moved
+    for (int index = 0; index < frames.size(); index++) {
+      long slot = frames.get(index)[0];
+      if (slot != index) {
+        try {
+          Files.move(current.framesDir.resolve(String.format(FRAME_PATTERN, slot)),
+            current.framesDir.resolve(String.format(FRAME_PATTERN, index)));
+        } catch (IOException error) {
+          current.frameError = "cannot rename frame " + slot + ": " + error.getMessage();
+          break;
+        }
+      }
+      times.add(frames.get(index)[1]);
+    }
+    return times;
+  }
+
+  private static void awaitFrames(Session current) {
+    if (current.writer == null) return;
+    try {
+      current.writer.join(30_000);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    if (current.writer.isAlive()) {
+      current.frameError = "the JPEG writer did not finish within 30 s";
+      current.writer.interrupt();
     }
   }
 
@@ -285,7 +429,10 @@ public final class Recorder {
   }
 
   private static JsonObject finish(Session current) {
+    awaitFrames(current);
+    List<Long> frameMs = current.region == null ? List.of() : renumber(current);
     long ticks = ClientThread.call(Ticks::client) - current.tick0;
+    long rendered = ClientThread.frame() - current.frame0;
     Wav wav = end(current);
     Analysis analysis = new Analysis(wav);
     JsonObject json = new JsonObject();
@@ -311,12 +458,21 @@ public final class Recorder {
     if (current.region != null) {
       JsonObject frames = new JsonObject();
       frames.addProperty("dir", current.framesDir.toString());
-      frames.addProperty("count", current.frameMs.size());
+      frames.addProperty("count", frameMs.size());
       frames.addProperty("pattern", FRAME_PATTERN);
       frames.addProperty("intervalTicks", current.intervalTicks);
+      // how far the JPEG writer fell behind: a full queue made the grab loop wait
+      frames.addProperty("queuePeak", current.queuePeak);
+      frames.addProperty("queueWaitMs", current.queueWaitMs);
+      // from the tick to the pixels in memory: what bounds the frame rate of one lane
+      frames.addProperty("grabbers", current.grabbers);
+      if (current.grabbed > 0) frames.addProperty("grabMsAvg", current.grabMs / current.grabbed);
+      frames.addProperty("grabMsMax", current.grabMsMax);
+      // frames the game rendered per second meanwhile: a grab waits for the next one, then for its readback
+      frames.addProperty("renderFps", Math.round(rendered * 10_000.0 / Math.max(1, wav.durationMs())) / 10.0);
       if (current.rect != null) frames.add("rect", current.rect.json());
       JsonArray times = new JsonArray();
-      current.frameMs.forEach(times::add);
+      frameMs.forEach(times::add);
       frames.add("ms", times);
       if (current.frameError != null) frames.addProperty("error", current.frameError);
       json.add("frames", frames);
