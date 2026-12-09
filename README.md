@@ -9,7 +9,7 @@ Lets a coding agent see what it built. One command line tool, two independent mo
 - **`agent-lens web`** takes browser screenshots of pages and page sections (Chromium, WebKit, Firefox), measures
   elements, prints an ARIA snapshot with console errors for a quick check, and builds before/after composites.
 
-`agent-lens pr` puts the resulting images into a pull request (OneDev, GitHub, Forgejo/Gitea).
+`agent-lens pr` puts the resulting images into a pull request (OneDev, GitHub, GitLab, Forgejo/Gitea).
 
 Every command is one shot: compact text out (JSON with `--json`), non-zero exit with the reason on stderr.
 Nothing runs while idle. There is no daemon: the Minecraft client starts on the first `mc` command and exits by
@@ -107,7 +107,7 @@ runtime state in `$XDG_RUNTIME_DIR/agent-lens` or `/dev/shm`, the client log in 
   enforces the same list. Do not add production servers.
 - **Tokens are never printed.** The Minecraft access token exists only in the login cache and in the command line
   of the running client (`mc command` prints `<redacted>`). Forge tokens come from an environment variable, from
-  `gh`, or from a proxy that adds them; `--dry-run` shows requests with the credentials replaced.
+  `gh` / `glab`, or from a proxy that adds them; `--dry-run` shows requests with the credentials replaced.
 - **No login without being asked.** A normal command only refreshes an existing login silently. The device code
   login is the explicit `agent-lens mc login`.
 - **Writes to a forge are explicit commands** (`pr upload`, `pr comment`, `pr description`), each with `--dry-run`.

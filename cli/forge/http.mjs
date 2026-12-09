@@ -6,7 +6,7 @@ import { USER_AGENT, httpRequest } from '../core/http.mjs';
 const SECRET_HEADERS = /^(authorization|cookie|private-token|x-.*-token)$/i;
 
 // auth: {type: "none"} (a credential-injecting proxy, or a public read) | {type: "token-env", env, scheme?} |
-// {type: "gh", hostname?} (asks the GitHub CLI at call time)
+// {type: "gh", hostname?} (asks the GitHub CLI) | {type: "glab", hostname?} (asks the GitLab CLI)
 export function authHeaders(forge, defaultScheme = 'Bearer') {
   const auth = forge.auth ?? { type: 'none' };
   if (auth.type === 'none') return {};
@@ -26,7 +26,19 @@ export function authHeaders(forge, defaultScheme = 'Bearer') {
     }
     return { Authorization: `Bearer ${token}` };
   }
-  throw new Error(`forge "${forge.name}": unknown auth type "${auth.type}" (none, token-env, gh)`);
+  if (auth.type === 'glab') {
+    const host = auth.hostname ?? (forge.api ? new URL(forge.api).host : 'gitlab.com');
+    const run = spawnSync('glab', ['config', 'get', 'token', '--host', host], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000,
+      env: { ...process.env, GLAB_CHECK_UPDATE: 'false', GLAB_SHOW_WHATS_NEW: 'false' },
+    });
+    const token = run.status === 0 ? run.stdout.trim() : '';
+    if (!token) {
+      throw new Error(`forge "${forge.name}": "glab config get token --host ${host}" gave no token (is glab installed and logged in?)`);
+    }
+    return { Authorization: `Bearer ${token}` };
+  }
+  throw new Error(`forge "${forge.name}": unknown auth type "${auth.type}" (none, token-env, gh, glab)`);
 }
 
 function printRequest(method, url, headers, body, note) {
@@ -43,10 +55,12 @@ function printRequest(method, url, headers, body, note) {
 // base: API base URL; headers: sent with every request; auth: () => headers
 export function createClient({ base, headers = {}, auth = () => ({}), dryRun = false }) {
   const root = base.replace(/\/+$/, '');
+  let cachedAuth;
+  const getAuth = () => (cachedAuth ??= auth());
   const send = async (method, apiPath, extra = {}, body) => {
     const url = root + apiPath;
     const response = await httpRequest(url, {
-      method, body, headers: { 'User-Agent': USER_AGENT, ...headers, ...extra, ...auth() },
+      method, body, headers: { 'User-Agent': USER_AGENT, ...headers, ...extra, ...getAuth() },
     });
     return { ...response, url };
   };
@@ -81,7 +95,7 @@ export function createClient({ base, headers = {}, auth = () => ({}), dryRun = f
       const type = json !== undefined ? 'application/json' : contentType;
       const extra = type ? { 'Content-Type': type } : {};
       if (dryRun) {
-        const shown = { 'User-Agent': USER_AGENT, ...headers, ...extra, ...auth() };
+        const shown = { 'User-Agent': USER_AGENT, ...headers, ...extra, ...getAuth() };
         if (payload instanceof FormData) {
           shown['Content-Type'] = 'multipart/form-data';
           const parts = [...payload.entries()]

@@ -115,7 +115,7 @@ function validateForges(forges, problems) {
       problems.push(`forges.${name}.api must be an http(s) URL`);
     }
     if (forge?.auth !== undefined && typeof forge.auth?.type !== 'string') {
-      problems.push(`forges.${name}.auth must be {type: "none" | "token-env" | "gh"}`);
+      problems.push(`forges.${name}.auth must be {type: "none" | "token-env" | "gh" | "glab"}`);
     }
   }
 }

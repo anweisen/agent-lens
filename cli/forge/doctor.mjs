@@ -16,6 +16,8 @@ export async function forgeChecks(config, add) {
       add('warn', 'forge', `${name} (${forge.type}, ${where}): the environment variable ${auth.env} is not set`);
     } else if (auth.type === 'gh' && !onPath('gh')) {
       add('warn', 'forge', `${name} (${forge.type}, ${where}): auth "gh" but gh is not on PATH`);
+    } else if (auth.type === 'glab' && !onPath('glab')) {
+      add('warn', 'forge', `${name} (${forge.type}, ${where}): auth "glab" but glab is not on PATH`);
     } else add('ok', 'forge', `${name} (${forge.type}, ${where}), auth ${auth.type}`);
   }
 }

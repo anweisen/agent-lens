@@ -63,11 +63,12 @@ agent-lens pr evidence --repo owner/name --pr 42 --new evidence/new             
 
 ```json
 "forges": {
-  "gh":   { "type": "github", "auth": { "type": "gh" } },
-  "git":  { "type": "forgejo", "api": "https://git.example.net/api/v1",
-            "auth": { "type": "token-env", "env": "FORGEJO_TOKEN" } },
-  "code": { "type": "onedev", "api": "https://code.example.net/~api", "url": "https://code.example.net",
-            "auth": { "type": "token-env", "env": "ONEDEV_TOKEN" } }
+  "gh":     { "type": "github", "auth": { "type": "gh" } },
+  "gitlab": { "type": "gitlab", "auth": { "type": "glab" } },
+  "git":    { "type": "forgejo", "api": "https://git.example.net/api/v1",
+              "auth": { "type": "token-env", "env": "FORGEJO_TOKEN" } },
+  "code":   { "type": "onedev", "api": "https://code.example.net/~api", "url": "https://code.example.net",
+              "auth": { "type": "token-env", "env": "ONEDEV_TOKEN" } }
 }
 ```
 
@@ -78,6 +79,7 @@ agent-lens pr evidence --repo owner/name --pr 42 --new evidence/new             
 | `none` (default) | no credentials are added. For a proxy that injects them, or for read-only use on a public repository. |
 | `token-env` | the token is read from the environment variable `env` at call time and sent as `Authorization: <scheme> <token>`; `scheme` defaults to `Bearer` (`token` for Forgejo/Gitea). |
 | `gh` | asks the GitHub CLI (`gh auth token`, optional `hostname`) at call time. |
+| `glab` | asks the GitLab CLI (`glab config get token --host <host>`, optional `hostname`, defaults to the `api` host or `gitlab.com`) at call time. |
 
 A token is never written to the config, never printed and never stored by the tool.
 
@@ -111,13 +113,18 @@ A token is never written to the config, never printed and never stored by the to
   `/~downloads/...` URL that works in the description and comments of that pull request.
   Comment: `POST /pull-request-comments`. Description: `POST /pulls/{id}/description`.
 
-### GitLab
+### gitlab
 
-Not implemented. A provider needs: `GET /projects/:id/merge_requests/:iid` for `resolve` (the project id is the
-URL-encoded path), `POST /projects/:id/uploads` (multipart field `file`) for images, whose answer carries a
-`markdown` snippet and a project-relative `url`, `POST /projects/:id/merge_requests/:iid/notes` for a comment and
-`PUT /projects/:id/merge_requests/:iid` with `description`. Tokens are sent as `PRIVATE-TOKEN` or as a Bearer
-token.
+- `api` default `https://gitlab.com/api/v4` (self-hosted: `https://host/api/v4`). `--repo` is `owner/name`, a nested
+  group path (`group/subgroup/name`), or the numeric project id. `--mr` aliases `--pr` (both take the project-scoped
+  merge request IID).
+- **Images.** GitLab has a project attachment API: `POST /projects/:id/uploads` (multipart field `file`). The answer
+  carries a project-relative `url` (`/uploads/<secret>/<name>`) that GitLab's Markdown renderer expands in merge
+  request descriptions, comments, and issues of that project (including inside tables and `[Video]`/`[Audio]` links).
+  Public projects allow logged-in non-members to upload attachments to them.
+- Comment: `POST /projects/:id/merge_requests/:iid/notes` (`{body}`). Description:
+  `PUT /projects/:id/merge_requests/:iid` (`{description}`). Tokens are sent as `Authorization: Bearer <token>`, which
+  GitLab accepts for personal/project/group access tokens and OAuth2 tokens alike.
 
 ## Adding a provider
 
@@ -148,9 +155,10 @@ Forgejo (17.0.1): everything ran for real against a test repository: `descriptio
 `comment --compare --composite`, `upload` of a GIF, PNG and MP4 attachments. The files arrive byte for byte (a
 forge does not recompress), tables with `<br>` and links render.
 
-OneDev and GitHub: lookups ran against real instances; the write paths (upload, comment, description, the branch
-commits) are implemented from the API documentation and exercised with `--dry-run` and against a local fake
-server only. Treat the first real write with each of them as a test: `--dry-run` first.
+OneDev, GitHub and GitLab: lookups ran against real instances; the write paths (upload, comment, description, GitHub
+branch commits) are implemented from the API documentation and exercised with `--dry-run` and against a local fake
+server (OneDev writes also ran on real instances). Treat the first real write with GitHub or GitLab as a test:
+`--dry-run` first.
 
 Files with the same content are uploaded once and linked twice (an unchanged before/after pair). Attachments
 belong to the pull request's repository and go away with it; nothing else is stored on the forge.

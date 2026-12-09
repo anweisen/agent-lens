@@ -49,15 +49,17 @@ const HELP = `usage: ${APP} pr <command>
           --dry-run       print every write request (method, URL, headers without secrets, body) instead of
                           sending it; lookups (GET) still run
           --json          machine readable result
-  Provider types: ${providerTypes().join(', ')}. --repo is owner/name (the project path for OneDev, which also
-  takes --pr-id <global id>). Reference: docs/forges.md
+  Provider types: ${providerTypes().join(', ')}. --repo is owner/name (group/subgroup/name or numeric id for
+  GitLab; project path or id for OneDev, which also takes --pr-id <global id>). --mr aliases --pr.
+  Reference: docs/forges.md
 `;
 
 class UsageError extends Error {}
 
 const OPTIONS = {
   forge: { type: 'string' }, repo: { type: 'string' }, project: { type: 'string' }, pr: { type: 'string' },
-  'pr-id': { type: 'string' }, 'body-file': { type: 'string' }, compare: { type: 'string' }, urls: { type: 'string' },
+  mr: { type: 'string' }, 'pr-id': { type: 'string' }, 'body-file': { type: 'string' }, compare: { type: 'string' },
+  urls: { type: 'string' },
   before: { type: 'string' }, after: { type: 'string' }, new: { type: 'string', multiple: true },
   labels: { type: 'string' },
   composite: { type: 'boolean' }, 'only-changed': { type: 'boolean' }, append: { type: 'boolean' },
@@ -83,7 +85,8 @@ async function run(command, flags, positionals) {
   if (!['resolve', 'upload', 'comment', 'description', 'evidence'].includes(command)) {
     throw new UsageError(`unknown command "pr ${command}" (table, resolve, upload, comment, description, evidence)`);
   }
-  if (flags.pr && !/^\d+$/.test(flags.pr)) throw new UsageError('--pr expects the pull request number');
+  const prNumber = flags.pr ?? flags.mr;
+  if (prNumber && !/^\d+$/.test(prNumber)) throw new UsageError('--pr expects the pull request number');
 
   // everything that can fail without the forge is checked before the first request
   let compare = null;
@@ -116,7 +119,7 @@ async function run(command, flags, positionals) {
 
   const dryRun = Boolean(flags['dry-run']);
   const { forge, provider } = await openForge(loadConfig(), flags.forge, { dryRun });
-  const pr = await provider.resolve({ repo: flags.repo ?? flags.project, number: flags.pr, id: flags['pr-id'] });
+  const pr = await provider.resolve({ repo: flags.repo ?? flags.project, number: prNumber, id: flags['pr-id'] });
   const print = (result, text) => console.log(
     flags.json ? JSON.stringify({ forge: forge.name, dryRun, ...result }, null, 2) : text);
 

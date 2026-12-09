@@ -17,6 +17,7 @@ import { paths } from '../core/paths.mjs';
 const PROVIDERS = {
   onedev: () => import('./onedev.mjs'),
   github: () => import('./github.mjs'),
+  gitlab: () => import('./gitlab.mjs'),
   forgejo: () => import('./forgejo.mjs'),
   // Gitea has the same API for everything used here
   gitea: () => import('./forgejo.mjs'),
