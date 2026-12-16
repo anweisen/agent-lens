@@ -60,7 +60,9 @@ public final class Recorder {
 
   private static final class Session {
     Path out;
+    Path wavOut;
     Path raw;
+    boolean audio;
     long device;
     int rate;
     long clock0;
@@ -103,7 +105,9 @@ public final class Recorder {
     }
 
     double ms() {
-      return (SOFTDeviceClock.alcGetInteger64vSOFT(device, SOFTDeviceClock.ALC_DEVICE_CLOCK_SOFT) - clock0) / 1e6;
+      return audio
+        ? (SOFTDeviceClock.alcGetInteger64vSOFT(device, SOFTDeviceClock.ALC_DEVICE_CLOCK_SOFT) - clock0) / 1e6
+        : (System.nanoTime() - clock0) / 1e6;
     }
   }
 
@@ -161,7 +165,7 @@ public final class Recorder {
   /** Client thread: the game starts a sound. */
   private static void heard(SoundInstance instance) {
     Session current = session;
-    if (current == null) return;
+    if (current == null || !current.audio) return;
     try {
       // started silently (music with its category at 0): nothing to hear, nothing to mark
       if (Minecraft.getInstance().options.getFinalSoundSourceVolume(instance.getSource()) <= 0) return;
@@ -187,36 +191,44 @@ public final class Recorder {
     }
   }
 
-  public static synchronized JsonObject start(Path out, JsonElement video, int intervalTicks, int pad, long maxMs) {
+  public static synchronized JsonObject start(Path out, boolean audio, JsonElement video, int intervalTicks, int pad,
+    long maxMs) {
     if (session != null) throw ApiException.conflict("a recording is running: " + session.out + " (record stop)");
-    Path link = link();
     finished = null;
     Session next = new Session();
     next.out = out;
+    next.audio = audio;
     next.maxMs = maxMs;
-    next.raw = link.resolveSibling(link.getFileName() + ".rec");
-    next.device = ClientThread.call(() -> device(Minecraft.getInstance()));
-    next.rate = ALC10.alcGetInteger(next.device, ALC10.ALC_FREQUENCY);
+    String name = out.getFileName().toString();
+    String stem = name.replaceFirst("\\.[^.]+$", "");
+    if (audio) {
+      Path link = link();
+      next.wavOut = name.toLowerCase(java.util.Locale.ROOT).endsWith(".wav") ? out : out.resolveSibling(stem + ".wav");
+      next.raw = link.resolveSibling(link.getFileName() + ".rec");
+      next.device = ClientThread.call(() -> device(Minecraft.getInstance()));
+      next.rate = ALC10.alcGetInteger(next.device, ALC10.ALC_FREQUENCY);
+      try {
+        point(link, next.raw);
+        if (!reopen(next.device)) throw new IOException("OpenAL refused to reopen the device");
+      } catch (IOException error) {
+        silence(link, next.device);
+        throw new ApiException(500, "cannot start recording: " + error.getMessage());
+      }
+      next.clock0 = SOFTDeviceClock.alcGetInteger64vSOFT(next.device, SOFTDeviceClock.ALC_DEVICE_CLOCK_SOFT);
+    } else {
+      next.clock0 = System.nanoTime();
+    }
     if (video != null) {
       next.region = video;
       next.pad = pad;
       next.intervalTicks = intervalTicks;
       next.maxFrames = (int) (maxMs / (intervalTicks * 50L)) + 1;
-      String name = out.getFileName().toString();
       // on disk, not in the memory-backed state dir: a 600 s take at 10 fps is about 1 GB of JPEGs, all of a
       // typical 1 GiB /dev/shm. The frames only live until the CLI has made the video
       next.framesDir = Path.of(System.getProperty("java.io.tmpdir"), "agent-lens-" + System.getProperty("user.name"),
-        name.replaceFirst("\\.[^.]+$", "") + ".frames");
+        stem + ".frames");
       deleteTree(next.framesDir);
     }
-    try {
-      point(link, next.raw);
-      if (!reopen(next.device)) throw new IOException("OpenAL refused to reopen the device");
-    } catch (IOException error) {
-      silence(link, next.device);
-      throw new ApiException(500, "cannot start recording: " + error.getMessage());
-    }
-    next.clock0 = SOFTDeviceClock.alcGetInteger64vSOFT(next.device, SOFTDeviceClock.ALC_DEVICE_CLOCK_SOFT);
     next.tick0 = ClientThread.call(Ticks::client);
     next.frame0 = ClientThread.frame();
     // counts as a running request: full frame rate, no idle shutdown
@@ -241,6 +253,7 @@ public final class Recorder {
     JsonObject json = new JsonObject();
     json.addProperty("recording", true);
     json.addProperty("out", out.toString());
+    json.addProperty("audio", audio);
     json.addProperty("maxMs", maxMs);
     return json;
   }
@@ -418,7 +431,7 @@ public final class Recorder {
       finished = null;
       return result;
     }
-    if (current == null) throw ApiException.conflict("no recording is running (record start --out <file.wav>)");
+    if (current == null) throw ApiException.conflict("no recording is running (record start --out <file.gif|file.wav>)");
     current.stop = true;
     try {
       current.worker.join(40_000);
@@ -433,28 +446,41 @@ public final class Recorder {
     List<Long> frameMs = current.region == null ? List.of() : renumber(current);
     long ticks = ClientThread.call(Ticks::client) - current.tick0;
     long rendered = ClientThread.frame() - current.frame0;
-    Wav wav = end(current);
-    Analysis analysis = new Analysis(wav);
     JsonObject json = new JsonObject();
-    try {
-      wav.write(current.out);
-    } catch (IOException error) {
-      throw new ApiException(500, "cannot write " + current.out + ": " + error.getMessage());
+    double durationMs;
+    if (current.audio) {
+      Wav wav = end(current);
+      Analysis analysis = new Analysis(wav);
+      try {
+        wav.write(current.wavOut);
+      } catch (IOException error) {
+        throw new ApiException(500, "cannot write " + current.wavOut + ": " + error.getMessage());
+      }
+      String name = current.wavOut.getFileName().toString().replaceFirst("\\.[^.]+$", "");
+      Path image = current.wavOut.resolveSibling(name + ".png");
+      List<Analysis.Marker> markers;
+      JsonArray sounds = new JsonArray();
+      synchronized (current.sounds) {
+        markers = List.copyOf(current.markers);
+        current.sounds.forEach(sounds::add);
+      }
+      Images.writePng(analysis.image(name, markers), image);
+      json.addProperty("file", current.wavOut.toString());
+      json.addProperty("image", image.toString());
+      json.addProperty("ticks", ticks);
+      analysis.describe(json);
+      json.add("sounds", sounds);
+      durationMs = wav.durationMs();
+    } else {
+      long silentDurationMs = Math.max(1L, Math.round((System.nanoTime() - current.clock0) / 1e6));
+      durationMs = silentDurationMs;
+      session = null;
+      Lens.requestEnd();
+      json.addProperty("file", current.out.toString());
+      json.addProperty("audio", false);
+      json.addProperty("ticks", ticks);
+      json.addProperty("durationMs", silentDurationMs);
     }
-    String name = current.out.getFileName().toString().replaceFirst("\\.[^.]+$", "");
-    Path image = current.out.resolveSibling(name + ".png");
-    List<Analysis.Marker> markers;
-    JsonArray sounds = new JsonArray();
-    synchronized (current.sounds) {
-      markers = List.copyOf(current.markers);
-      current.sounds.forEach(sounds::add);
-    }
-    Images.writePng(analysis.image(name, markers), image);
-    json.addProperty("file", current.out.toString());
-    json.addProperty("image", image.toString());
-    json.addProperty("ticks", ticks);
-    analysis.describe(json);
-    json.add("sounds", sounds);
     if (current.region != null) {
       JsonObject frames = new JsonObject();
       frames.addProperty("dir", current.framesDir.toString());
@@ -469,7 +495,7 @@ public final class Recorder {
       if (current.grabbed > 0) frames.addProperty("grabMsAvg", current.grabMs / current.grabbed);
       frames.addProperty("grabMsMax", current.grabMsMax);
       // frames the game rendered per second meanwhile: a grab waits for the next one, then for its readback
-      frames.addProperty("renderFps", Math.round(rendered * 10_000.0 / Math.max(1, wav.durationMs())) / 10.0);
+      frames.addProperty("renderFps", Math.round(rendered * 10_000.0 / Math.max(1, durationMs)) / 10.0);
       if (current.rect != null) frames.add("rect", current.rect.json());
       JsonArray times = new JsonArray();
       frameMs.forEach(times::add);

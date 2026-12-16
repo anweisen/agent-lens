@@ -213,24 +213,27 @@ has no usable Java2D fonts), ASCII only: umlauts are written as ae/oe/ue/ss, oth
 `{file, width, height, cells: [rect, rect], identical}` (`identical`: both inputs have the same pixels). Needs no
 world.
 
-`POST /record`: `{action: "start", out: "<file>.wav", video?: region | true, intervalTicks?: 2, maxMs?: 120000, pad?,
-chunks?}` starts recording the game's sound output, `{action: "stop"}` ends it. One recording at a time (409
-otherwise). `maxMs` is 1000-600000; a recording that reaches it ends itself and the next `stop` returns its result
-with `cappedAtMs`.
+`POST /record`: `{action: "start", out: "<file>.gif|.mp4|.wav", audio?: boolean, video?: region | true,
+intervalTicks?: 2, maxMs?: 120000, pad?, chunks?}` starts recording frames and/or the game's sound output,
+`{action: "stop"}` ends it. One recording at a time (409 otherwise). `audio` defaults to `true` for `.wav` and `false`
+for `.gif`/`.mp4`; for `.gif`/`.mp4`, `video` defaults to `"full"`. `maxMs` is 1000-600000; a recording that reaches it
+ends itself and the next `stop` returns its result with `cappedAtMs`.
 
-- Result of `stop`: `{file, image, ticks, durationMs, sampleRate, channels, peakDb, rmsDb, silent, firstSoundMs?,
-  lastSoundMs?, onsets: [{ms, db}], sounds: [{ms, tick, id, file, source, volume, pitch, pos | relative}]}`, with
-  `video` also `frames: {dir, count, pattern, intervalTicks, rect, ms: [...], grabbers, queuePeak, queueWaitMs,
+- Result of `stop` (with `audio: true`): `{file, image, ticks, durationMs, sampleRate, channels, peakDb, rmsDb, silent,
+  firstSoundMs?, lastSoundMs?, onsets: [{ms, db}], sounds: [{ms, tick, id, file, source, volume, pitch, pos | relative}]}`;
+  with `audio: false`: `{file, audio: false, ticks, durationMs}` (no WAV, no waveform PNG, OpenAL is not touched).
+  With `video` also `frames: {dir, count, pattern, intervalTicks, rect, ms: [...], grabbers, queuePeak, queueWaitMs,
   grabMsAvg, grabMsMax, renderFps, error?}` (JPEG files `frame-00000.jpg`, ... named by `pattern`, in
   `<java.io.tmpdir>/agent-lens-<user>/<name>.frames`, and the time of each in the recording; the CLI turns them into
-  an MP4 and removes the directory). A grab takes about three rendered frames (`grabMsAvg` ~52 ms at 60 fps), so
+  a GIF or MP4 and removes the directory). A grab takes about three rendered frames (`grabMsAvg` ~52 ms at 60 fps), so
   `intervalTicks: 1` runs two grab threads on alternating ticks; JPEGs are written by a third thread behind a
   queue of 12 frames (`queuePeak`, `queueWaitMs`: how far it fell behind). A late grab skips the ticks it missed.
-- `image` is the waveform picture `<file>.png`. Levels are dBFS; an onset is a rise of at least 10 dB above -45 dB.
-- How it works: the client runs OpenAL Soft on its wave-writer backend (`ALSOFT_DRIVERS=wave`), whose output file
-  is a symlink to `/dev/null`. `start` points the link at a real file and reopens the device, `stop` points it
+- `image` (when `audio: true`) is the waveform picture `<file>.png`. Levels are dBFS; an onset is a rise of at least
+  10 dB above -45 dB.
+- How sound recording works: the client runs OpenAL Soft on its wave-writer backend (`ALSOFT_DRIVERS=wave`), whose output
+  file is a symlink to `/dev/null`. `start` points the link at a real file and reopens the device, `stop` points it
   back; all times are read from the device's sample clock (`ALC_SOFT_device_clock`), one mixer period is 5.3 ms.
-  With `ALSOFT_DRIVERS=null` in the config `env`, `record` answers 409.
+  With `ALSOFT_DRIVERS=null` in the config `env`, audio recording answers 409 (silent video recording still works).
 - While a recording runs the client keeps its full frame rate and does not idle out.
 
 ## Reproducible shots

@@ -83,15 +83,24 @@ async function runStep(context, step, outDir, server) {
     else if (body.server === '$server') throw new Error('this scene connects to "$server": pass --server <name>');
   }
   if (name === 'record') {
-    // <name>.wav, the waveform <name>.png (which "scene compare" pairs up) and with video <name>.mp4
+    // silent video (default when "video" is set without "audio": true) -> <name>.gif (or .mp4 with format:"mp4");
+    // audio-only or audio:true -> <name>.wav, waveform <name>.png (and <name>.mp4 with video)
     if (body.action === 'start') {
       const { name: recordName, ...rest } = body;
-      return { result: await context.run(name, { ...rest, out: path.join(outDir, `${recordName}.wav`) }) };
+      const hasVideo = rest.video !== undefined && rest.video !== false && rest.video !== null;
+      const wantsAudio = rest.audio !== undefined ? Boolean(rest.audio) : !hasVideo;
+      const ext = wantsAudio ? '.wav' : (rest.format === 'mp4' ? '.mp4' : '.gif');
+      return {
+        result: await context.run(name, { ...rest, audio: wantsAudio, out: path.join(outDir, `${recordName}${ext}`) }),
+      };
     }
     const { file, image, video, frames, ...details } = await context.run(name, body);
     const local = full => (full ? path.basename(full) : undefined);
-    return { capture: { name: path.basename(file, '.wav'), file: local(image), audio: local(file),
-      video: local(video), ...details } };
+    if (image) {
+      return { capture: { name: path.basename(file, '.wav'), file: local(image), audio: local(file),
+        video: local(video), ...details } };
+    }
+    return { capture: { name: path.basename(file, path.extname(file)), file: local(video ?? file), ...details } };
   }
   if (name === 'capture' || name === 'shot' || name === 'frames') {
     const file = captureFile(name, body);
@@ -163,11 +172,15 @@ async function run(config, argv) {
         const info = capture.audio
           ? `${capture.video ?? capture.audio}  ${capture.durationMs} ms  peak ${capture.peakDb} dB  `
             + `onsets [${capture.onsets.map(onset => onset.ms).join(', ')}]`
-          : `${capture.width}x${capture.height}  rect ${rectText(capture.rect)}`
-            + (capture.screenTitle ? `  title ${JSON.stringify(capture.screenTitle)}` : '')
-            + (capture.hovered?.name ? `  hovered ${JSON.stringify(capture.hovered.name)}` : '')
-            + (capture.clipped ? `  CLIPPED ${capture.clipped.join(',')}` : '')
-            + (capture.world ? `  ${worldText(capture.world)}` : '');
+          : capture.durationMs !== undefined
+            ? `${capture.durationMs} ms`
+              + (capture.videoMb !== undefined ? `  ${capture.videoMb} MB` : '')
+              + (capture.encode ? `  ${capture.encode.width}x${capture.encode.height} ${capture.encode.fps} fps` : '')
+            : `${capture.width}x${capture.height}  rect ${rectText(capture.rect)}`
+              + (capture.screenTitle ? `  title ${JSON.stringify(capture.screenTitle)}` : '')
+              + (capture.hovered?.name ? `  hovered ${JSON.stringify(capture.hovered.name)}` : '')
+              + (capture.clipped ? `  CLIPPED ${capture.clipped.join(',')}` : '')
+              + (capture.world ? `  ${worldText(capture.world)}` : '');
         if (!flags.json) console.log(`ok   ${index + 1} ${name} ${capture.file}  ${info}`);
       } else if (!flags.json) console.log(`ok   ${index + 1} ${name}  ${entry.ms} ms`);
     } catch (error) {

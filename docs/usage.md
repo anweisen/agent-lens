@@ -101,11 +101,13 @@ agent-lens mc capture '{"x":0,"y":0,"w":400,"h":300}' --out shots/corner.png
 agent-lens mc frames full --count 20 --interval-ticks 2 --format gif --out shots/particles.gif
 agent-lens mc compose --before a.png --after b.png --out ab.png --labels Vorher,Nachher --layout row --scale 2
 
-# sound (see "Sound" below)
-agent-lens mc record start --out shots/jingle.wav [--video hotbar]   # start first, then trigger the sound
-agent-lens mc record stop                                            # jingle.wav + jingle.png (+ jingle.mp4)
-agent-lens mc record start --out ev/take.wav --video --expect-ms 180000  # a 3 minute take: planned MP4 <= 9 MB
-agent-lens mc record stop --trim -168                                # keep the first 168 s only
+# recording (GIF default for silent motion; WAV/MP4 when sound is needed; see "Recording" below)
+agent-lens mc record start --out shots/pet.gif --expect-ms 16000       # silent clip: inline GIF <= 9 MB (default)
+agent-lens mc record stop                                              # pet.gif (no WAV/waveform, works with pr evidence)
+agent-lens mc record start --out shots/jingle.wav [--video hotbar]     # sound (+ MP4 with --video)
+agent-lens mc record stop                                              # jingle.wav + jingle.png (+ jingle.mp4)
+agent-lens mc record start --out ev/take.wav --video --expect-ms 180000  # a 3 minute sound take: planned MP4 <= 9 MB
+agent-lens mc record stop --trim -168                                  # keep the first 168 s only
 
 # anything else
 agent-lens mc api GET /status
@@ -202,13 +204,27 @@ until the client stops. To have `connect` apply it before joining, set it per se
                         "resourcePack": "~/packs/server-pack" } } }
 ```
 
-### Sound
+### Recording (silent GIFs and sound)
 
-`record` captures exactly what the game mixes (48 kHz stereo), for sound features and for checking their timing.
-Start it **before** the action that makes the sound, stop it when the sequence is over:
+`record` captures frames over time (with actions, waits or commands in between) and/or what the game mixes (48 kHz
+stereo). Start it **before** the action, stop it when the sequence is over.
+
+**Silent clips default to GIF (`--out <file>.gif`),** because animated GIFs render natively inline via `![alt](url)` in
+PR descriptions on OneDev, GitHub, GitLab and Forgejo (OneDev does not render `<video>` attachments inline, and GitHub
+only renders MP4s uploaded through its web UI/`gh --attach`, not via REST/branch URLs). Use MP4 (`--out <file>.wav
+--video` for sound, or `--out <file>.mp4` for a long silent cinematic that cannot fit in 9 MB as a GIF) only when
+sound is needed or a clip is too long for GIF.
 
 ```sh
-agent-lens mc record start --out shots/jingle.wav          # add --video [region] for picture + sound
+# Silent clip (default: animated GIF, no WAV/waveform, works directly with "pr evidence")
+agent-lens mc record start --out shots/pet.gif [--video hotbar] --expect-ms 16000
+# ... trigger the animation or run commands ...
+agent-lens mc record stop [--trim 0-16]
+#   file: shots/pet.gif   video: shots/pet.gif   videoMb: 3.1   durationMs: 15300
+#   encode: {format=gif width=1280 height=720 fps=20/1 attempts=1 targetMb=9 seconds=15.3 videoMb=3.1}
+
+# Sound (and optionally sound + MP4 video)
+agent-lens mc record start --out shots/jingle.wav          # add --video [region] for picture + sound (MP4)
 agent-lens mc chat /playsound minecraft:block.note_block.pling master @s
 agent-lens mc wait ticks 20
 agent-lens mc record stop
@@ -217,39 +233,52 @@ agent-lens mc record stop
 #   sounds: [{ms=43 tick=1 id=minecraft:block.note_block.pling source=master volume=1 pitch=1 pos=[...]}]
 ```
 
-- **Read the result, you cannot listen.** `sounds` lists every sound the game started (id, resolved file,
+- **Output format follows `--out`:**
+  - `*.gif`: silent video (`audio: false`, `video` defaults to `full`), encoded as a looping GIF with ffmpeg
+    (`palettegen=stats_mode=full` + ordered Bayer dithering + `diff_mode=rectangle`). Writes only `<file>.gif` (no
+    WAV or waveform PNG), so `pr evidence` uploads and embeds it directly as an image. Does not require OpenAL.
+  - `*.wav`: records sound (`<file>.wav` + waveform `<file>.png`). With `--video [region]` also encodes `<file>.mp4`
+    with audio.
+  - `*.mp4`: silent MP4 by default (`audio: false`, `video` defaults to `full`); pass `--audio` to also record
+    `<stem>.wav` + waveform and mux AAC audio.
+- **Read the sound result, you cannot listen.** `sounds` lists every sound the game started (id, resolved file,
   category, volume, pitch, position) with its time in the recording; `onsets` are the moments the level actually
   rises, `firstSoundMs`/`lastSoundMs` the audible span. A sound becomes audible 3 to 25 ms after its `sounds`
   entry (the first use of a sound file loads it). `silent: true` means nothing was audible.
-- **Timing.** Times come from the sound device's sample clock: positions are exact to about 5 ms and do not depend
-  on how long the commands around them take. `ms 0` is the moment `record start` returned. What does vary by some
-  10 ms is when a separate CLI command reaches the game: for a tight sequence let the server or one command
-  produce it, and use `wait ticks` between steps rather than `sleep`.
-- **`<name>.png`** is the waveform: grid line per tick (labelled every 10), orange markers for the game's sounds
-  (`x2` = pitch), red ticks for onsets. Drawn relative to the loudest sample; the header names the real peak. This
-  is what goes into a before/after table, with the recording linked next to it.
-- **`--video [region]`** (default `full`) also grabs a frame every `--interval-ticks`. Unset, the expected length
-  picks it (`--expect-ms`, else `--max-ms`, else 120 s): 1 (20 fps) for takes up to about 40 s, else 2 (10 fps).
-  The start result names it under `capture`. Frames are JPEG files in `/agent-lens-<user>/<name>.frames/`
-  (on disk: a 600 s take at 10 fps is about 1 GB, all of a typical 1 GiB `/dev/shm`). The stop result's `frames`
-  says what was reached: `fps` vs `askedFps`, `maxGapMs`, `grabMsAvg`, `renderFps`. With ffmpeg (config `ffmpeg`, else on PATH, else `~/.local/bin/ffmpeg`) the result is
-  `<name>.mp4`, picture and sound aligned by the same clock, and the frames are deleted; without it they stay (the
-  result names the directory) and the result says `videoSkipped`.
-- **Encoding** (flags of `record start` or `record stop`, stop wins): by default the MP4 is sized for a forge
-  upload, `--target-mb 9` (OneDev takes about 10 MB). It first encodes at crf 30 at the recorded size and rate and
-  keeps that when it fits (short takes, small regions; the encode stops at the target size otherwise, so a long
-  take loses little time). Else the **planner** picks a two-pass x264 encode from the bitrate the target leaves
-  (target minus 5 %, spread over the length, minus the audio): height, frame rate, preset, tune and audio bitrate,
-  see "Recording size and quality" below. `--crf N` (x264, higher = smaller) switches to a constant quality of
-  unknown size; `--target-mb off` is `--crf 30`. `--trim FROM-TO` in seconds (`30-200`, `-168`, `30-`) cuts the
-  take first, so a tail spent back in game costs no bitrate. Overrides of the plan: `--scale H|off` (only ever
-  down), `--fps 20|10|6.7`, `--preset P`, `--tune animation|none|...`, `--audio-bitrate 96k`. H.264 + AAC,
-  yuv420p, `+faststart`. The result adds `videoMb` and `encode` (`mode` crf or two-pass, `height`, `fps`,
-  `videoKbps`, `audioBitrate`, `preset`, `tune`, `bppf`, `predictedMb`), and `videoWarning` when the file is still
-  over the target (the bitrate floor is 40k: trim or scale down).
-- **Length:** `--max-ms` (default 120000, up to 600000; `--expect-ms N` sets it to 1.2 N + 10 s). A recording that reaches it ends itself and is kept: the
-  next `record stop` returns it with `cappedAtMs` (stop soon: an idle-out of the client loses the result, not the
-  files). Between recordings nothing is written.
+- **Timing.** For sound recordings, times come from the sound device's sample clock (exact to about 5 ms). For silent
+  recordings, times come from `System.nanoTime()`. `ms 0` is the moment `record start` returned. For a tight sequence
+  let the server or one command produce it, and use `wait ticks` between steps rather than `sleep`.
+- **`<name>.png`** (sound recordings only) is the waveform: grid line per tick (labelled every 10), orange markers for
+  the game's sounds (`x2` = pitch), red ticks for onsets. Drawn relative to the loudest sample; the header names the
+  real peak. This is what goes into a before/after table, with the recording linked next to it.
+- **`--video [region]`** (default `full`; implied by `.gif`/`.mp4`) grabs a frame every `--interval-ticks`. Unset,
+  the expected length picks it (`--expect-ms`, else `--max-ms`, else 120 s): 1 (20 fps) for short takes (up to 30 s
+  for GIF, ~40 s for MP4), else 2 (10 fps). The start result names it under `capture`. Frames are JPEG files in
+  `/tmp/agent-lens-<user>/<name>.frames/` (on disk: a 600 s take at 10 fps is about 1 GB, all of a typical 1 GiB
+  `/dev/shm`). The stop result's `frames` says what was reached: `fps` vs `askedFps`, `maxGapMs`, `grabMsAvg`,
+  `renderFps`. With ffmpeg (config `ffmpeg`, else on PATH, else `~/.local/bin/ffmpeg`) the result is `<name>.gif` or
+  `<name>.mp4` and the frames are deleted; without it they stay (the result names the directory) and the result says
+  `videoSkipped`.
+- **Encoding** (flags of `record start` or `record stop`, stop wins): by default the GIF or MP4 is sized for a forge
+  upload, `--target-mb 9` (OneDev and GitHub free take 10 MB).
+  - **GIF:** tries a quality ladder from sharpest/smoothest down (`720p@20 -> 540p@20 -> 540p@10 -> 480p@10 ->
+    360p@10 -> 360p@6.7 -> 270p@5`, bounded by the recorded size/fps) and stops on the first rung that fits
+    `--target-mb` (oversized rungs abort early via `-fs`). Fixed-camera clips (15-25 s) typically fit `720p@20fps` in
+    3-5 MB on attempt 1; high-motion clips step down cleanly to `540p@10fps` or `480p@10fps`. `--target-mb off` keeps
+    the native size and rate. `--trim FROM-TO`, `--scale H|off` and `--fps 20|10|6.7|5` work the same as for MP4.
+  - **MP4:** first encodes at crf 30 at the recorded size and rate and keeps that when it fits (short takes, small
+    regions; the encode stops at the target size otherwise, so a long take loses little time). Else the **planner**
+    picks a two-pass x264 encode from the bitrate the target leaves (target minus 5 %, spread over the length, minus
+    the audio when present): height, frame rate, preset, tune and audio bitrate, see "Recording size and quality"
+    below. `--crf N` (x264, higher = smaller) switches to a constant quality of unknown size; `--target-mb off` is
+    `--crf 30`. `--trim FROM-TO` in seconds (`30-200`, `-168`, `30-`) cuts the take first, so a tail spent back in game
+    costs no bitrate. MP4 overrides: `--scale H|off` (only ever down), `--fps 20|10|6.7`, `--preset P`, `--tune
+    animation|none|...`, `--audio-bitrate 96k`. H.264 (+ AAC when audio is recorded), yuv420p, `+faststart`.
+  - The result adds `videoMb` and `encode` (`format`, dimensions, `fps`, ...), and `videoWarning` when the file is
+    still over the target (trim, lower `--scale`, or use `.mp4` for very long silent clips).
+- **Length:** `--max-ms` (default 120000, up to 600000; `--expect-ms N` sets it to 1.2 N + 10 s). A recording that
+  reaches it ends itself and is kept: the next `record stop` returns it with `cappedAtMs` (stop soon: an idle-out of
+  the client loses the result, not the files). Between recordings nothing is written.
 - Background music is off (`soundCategory_music` 0), every other category plays.
 - Two waveforms of the same scene are never pixel-identical (command timing), so `scene compare` always reports
   a recording as changed: compare the `onsets` and `sounds` of the two manifests.
@@ -406,9 +435,10 @@ object with one key: the command name and its body (a plain value fills the firs
   scene for that place.
 - `{"resourcepack": "<path>"}` resolves a relative path against the working directory; `~/` is expanded.
 - `capture` and `frames` need `name`; the file is `<out>/<name>.png` (`.gif` for gif frames). No `out` field.
-- `{"record": {"action": "start", "name": "jingle", "video": "hotbar"}}` ... `{"record": "stop"}` records sound
-  (and optionally a video) around the steps in between: `<out>/jingle.wav`, the waveform `jingle.png`, with ffmpeg
-  `jingle.mp4`. `scene compare` pairs the waveforms like any capture, and `pr ... --compare` links the recordings.
+- `{"record": {"action": "start", "name": "pet", "video": "full"}}` ... `{"record": "stop"}` records a silent clip
+  as `<out>/pet.gif` (default for video without `"audio": true`; `"format": "mp4"` for silent MP4), which `pr evidence`
+  embeds directly as an inline image. Without `"video"` (or with `"audio": true`), it records sound: `<out>/jingle.wav`,
+  waveform `jingle.png`, and with `"video"` also `jingle.mp4`.
 - `{"connect": "$server"}` takes the server from `--server`; `--server` also overrides a fixed name.
 - Prefer `wait` steps over `sleep`: a wait returns when its condition is visible.
 - A scene must bring the world into its start state itself (`/clear`, `/gamemode`, `/setblock`) before the first

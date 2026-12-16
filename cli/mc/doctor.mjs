@@ -81,7 +81,7 @@ export async function mcChecks(config, add) {
   } else add('FAIL', 'mod', `no lens*.jar in ${mods}: run mod/install.sh from the repository`);
 
   const ffmpeg = findFfmpeg(config);
-  add('ok', 'ffmpeg', ffmpeg ?? 'not found (optional: "mc record --video" then keeps frames + WAV instead of an MP4)');
+  add('ok', 'ffmpeg', ffmpeg ?? 'not found (optional: "mc record" then keeps frames instead of encoding a GIF or MP4)');
 
   const client = status();
   add('ok', 'client', client.running

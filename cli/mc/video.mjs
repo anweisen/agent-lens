@@ -1,5 +1,6 @@
-// mc record stop: turns the frames and the WAV of a recording into one MP4. Needs ffmpeg (config "ffmpeg", else
-// ffmpeg on PATH, else ~/.local/bin/ffmpeg); without it the frames directory and the WAV stay as they are.
+// mc record stop: turns the frames (and optional WAV) of a recording into a GIF (default for silent video:
+// renders inline on OneDev, GitHub, GitLab and Forgejo) or an MP4 (when sound is recorded, or when asked).
+// Needs ffmpeg (config "ffmpeg", else ffmpeg on PATH, else ~/.local/bin/ffmpeg); without it the frames stay.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,9 +8,10 @@ import path from 'node:path';
 import { expandHome, paths } from '../core/paths.mjs';
 
 // evidence defaults: sized for a forge upload (OneDev takes about 10 MB). null = chosen by the encode planner;
-// --crf is a fixed quality instead of a size
+// --crf is a fixed quality instead of a size (MP4 only)
 export const ENCODE_DEFAULTS = {
-  targetMb: 9, crf: null, trim: null, scale: null, fps: null, preset: null, tune: null, audioBitrate: null,
+  format: null, targetMb: 9, crf: null, trim: null, scale: null, fps: null, preset: null, tune: null,
+  audioBitrate: null,
 };
 const ENCODE_KEYS = Object.keys(ENCODE_DEFAULTS);
 
@@ -54,6 +56,14 @@ export function rememberEncodeOptions(options) {
   fs.writeFileSync(encodeFile(), JSON.stringify(options));
 }
 
+export function peekEncodeOptions() {
+  try {
+    return JSON.parse(fs.readFileSync(encodeFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
 function savedEncodeOptions() {
   try {
     return JSON.parse(fs.readFileSync(encodeFile(), 'utf8'));
@@ -65,6 +75,7 @@ function savedEncodeOptions() {
 }
 
 const OFF = /^(0|off|none|false)$/i;
+const FORMATS = ['gif', 'mp4'];
 
 // "30-200", "-168" (from the start), "30-" (to the end), in seconds
 function parseTrim(raw) {
@@ -93,11 +104,21 @@ function parseFps(raw) {
   return ticks;
 }
 
+export function mergeEncodeOptions(saved, given) {
+  const merged = { ...saved };
+  // stop wins, also across the two modes
+  if ('crf' in given) delete merged.targetMb;
+  if ('targetMb' in given) delete merged.crf;
+  return { ...merged, ...given };
+}
+
 // throws on a bad flag; called before the recording starts or stops, so a typo never costs a take.
 // An explicit --crf switches the size target off. null = left to the planner.
 export function checkEncode(given) {
   const options = { ...ENCODE_DEFAULTS, ...given };
   const set = key => options[key] !== null && options[key] !== undefined;
+  const format = set('format') ? String(options.format).toLowerCase() : null;
+  if (format !== null && !FORMATS.includes(format)) throw new Error(`--format must be one of ${FORMATS.join(' ')}`);
   const explicitCrf = set('crf') && !OFF.test(String(options.crf));
   const crf = explicitCrf ? Number(options.crf) : null;
   if (explicitCrf && (!Number.isInteger(crf) || crf < 0 || crf > 51)) throw new Error('--crf must be an integer 0-51');
@@ -115,14 +136,18 @@ export function checkEncode(given) {
   if (tune !== null && tune !== 'none' && !TUNES.includes(tune)) throw new Error(`--tune must be none or one of ${TUNES.join(' ')}`);
   const audioBitrate = set('audioBitrate') ? String(options.audioBitrate) : null;
   if (audioBitrate !== null && !AUDIO.test(audioBitrate)) throw new Error('--audio-bitrate must look like 128k');
+  if (format === 'gif' && (explicitCrf || preset !== null || tune !== null || audioBitrate !== null)) {
+    throw new Error('--crf, --preset, --tune and --audio-bitrate only apply to MP4');
+  }
   return {
+    format,
     ...(targetMb === null ? { crf: crf ?? 30 } : { targetMb }),
     trim: parseTrim(options.trim), scale, fpsTicks: set('fps') ? parseFps(options.fps) : null, preset, tune,
     audioBitrate,
   };
 }
 
-const kbps = rate => (/k$/i.test(rate) ? Number(rate.slice(0, -1)) : Number(rate) / 1000);
+const kbps = rate => (!rate ? 0 : /k$/i.test(rate) ? Number(rate.slice(0, -1)) : Number(rate) / 1000);
 
 // 5 % below the target for the container and the rate control's overshoot; never below 40k of picture
 // (the target then cannot be met: the result says so), never above 4000k (no visible gain at 720p)
@@ -131,9 +156,9 @@ export function videoKbps(targetMb, seconds, audioBitrate) {
   return Math.round(Math.min(4000, Math.max(40, totalKbps - kbps(audioBitrate))));
 }
 
-// Encode planner. Calibrated with VMAF (at the 800 px PR embed width and fullscreen) on a real take: the CYP-493 finale,
-// 1280x720 at 10 fps, text cards, a night camera flight, two-pass x264. bppf = video bits per pixel and frame at
-// the output size and rate. Numbers and method: docs/usage.md "Recording size and quality".
+// Encode planner (MP4). Calibrated with VMAF (at the 800 px PR embed width and fullscreen) on a real take: the CYP-493
+// finale, 1280x720 at 10 fps, text cards, a night camera flight, two-pass x264. bppf = video bits per pixel and frame
+// at the output size and rate. Numbers and method: docs/usage.md "Recording size and quality".
 export const PLAN = {
   // 360 only for long takes: VMAF likes it from about 150k down, small GUI text is the risk above that
   heights: [720, 540, 480, 360],
@@ -149,14 +174,32 @@ export const PLAN = {
   audio: [[300, '96k'], [160, '64k'], [0, '48k']],
 };
 
+// GIF size ladder: tried from sharpest/smoothest down until the GIF fits --target-mb (default 9 MB). Every tick
+// step divides 100 centiseconds evenly (5, 10, 15, 20 cs), so GIF frame delays match game ticks exactly.
+export const GIF_PLAN = {
+  rungs: [
+    { height: 720, ticks: 1 },
+    { height: 540, ticks: 1 },
+    { height: 540, ticks: 2 },
+    { height: 480, ticks: 2 },
+    { height: 360, ticks: 2 },
+    { height: 360, ticks: 3 },
+    { height: 270, ticks: 4 },
+  ],
+  heights: [720, 540, 480, 360, 270],
+  ticks: [1, 2, 3, 4],
+  // up to this length, capture at 20 fps (fixed-camera clips fit 720p@20fps in 9 MB; moving clips drop to 10 fps)
+  capture20MaxS: 30,
+};
+
 const evenWidth = (source, height) => Math.max(2, Math.round((source.width * height) / source.height / 2) * 2);
 const bppfOf = (rate, width, height, fps) => (rate * 1000) / (width * height * fps);
 const round = (value, digits) => Math.round(value * 10 ** digits) / 10 ** digits;
 
 // source: {width, height, ticks} of the recorded frames (ticks per frame); options from checkEncode
-export function planEncode(seconds, source, options) {
+export function planEncode(seconds, source, options, { hasAudio = true } = {}) {
   const totalKbps = (options.targetMb * 8e3 * 0.95) / seconds;
-  const audioBitrate = options.audioBitrate ?? PLAN.audio.find(([from]) => totalKbps >= from)[1];
+  const audioBitrate = hasAudio ? (options.audioBitrate ?? PLAN.audio.find(([from]) => totalKbps >= from)[1]) : null;
   const rate = videoKbps(options.targetMb, seconds, audioBitrate);
   // [nominal, actual]: never scaled up, so a small source has fewer candidates
   const candidates = PLAN.heights.map(height => [height, Math.min(height, source.height)])
@@ -179,17 +222,51 @@ export function planEncode(seconds, source, options) {
   const width = evenWidth(source, height);
   const bppf = bppfOf(rate, width, height, 20 / ticks);
   return {
-    mode: 'two-pass', width, height, fps: `20/${ticks}`, videoKbps: rate, audioBitrate,
+    mode: 'two-pass', format: 'mp4', width, height, fps: `20/${ticks}`, videoKbps: rate, audioBitrate,
     preset: options.preset ?? (bppf < PLAN.slowFromBppf ? 'veryslow' : 'slow'), tune: options.tune ?? 'animation',
     bppf: round(bppf, 4), predictedMb: round(((rate + kbps(audioBitrate)) * seconds) / 8e3 * 1.003, 2),
   };
 }
 
+// GIF candidate list from highest quality to smallest, bounded by the recorded size/rate and explicit overrides.
+export function planGifRungs(source, options) {
+  const fixedHeight = options.scale === null ? null : Math.min(options.scale || source.height, source.height);
+  const fixedTicks = options.fpsTicks === null ? null : Math.max(options.fpsTicks, source.ticks);
+  let raw;
+  if (!options.targetMb || (fixedHeight !== null && fixedTicks !== null)) {
+    raw = [{ height: fixedHeight ?? source.height, ticks: fixedTicks ?? source.ticks }];
+  } else if (fixedHeight !== null) {
+    const ticks = GIF_PLAN.ticks.filter(tick => tick >= source.ticks);
+    raw = (ticks.length ? ticks : [source.ticks]).map(tick => ({ height: fixedHeight, ticks: tick }));
+  } else if (fixedTicks !== null) {
+    raw = GIF_PLAN.heights.map(height => ({ height: Math.min(height, source.height), ticks: fixedTicks }));
+  } else {
+    raw = GIF_PLAN.rungs.map(rung => ({
+      height: Math.min(rung.height, source.height),
+      ticks: Math.max(rung.ticks, source.ticks),
+    }));
+  }
+  const seen = new Set();
+  const rungs = [];
+  for (const { height, ticks } of raw) {
+    const key = `${height}:${ticks}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rungs.push({ width: evenWidth(source, height), height, ticks, fps: `20/${ticks}` });
+  }
+  return rungs;
+}
+
 // record start: the capture interval for a take of about this length, so the frames are taken at the rate the
 // encode will use. A 1280x720 window is assumed (a smaller region only ever fits better).
-export function planCapture(seconds, options) {
+export function planCapture(seconds, options, { hasAudio = true } = {}) {
+  if (options.format === 'gif') {
+    if (options.fpsTicks !== null) return options.fpsTicks;
+    if (options.targetMb === undefined || options.targetMb === null) return 1;
+    return seconds <= GIF_PLAN.capture20MaxS ? 1 : 2;
+  }
   if (options.targetMb === undefined || options.targetMb === null) return 2;
-  const plan = planEncode(seconds, { width: 1280, height: 720, ticks: 1 }, { ...options, fpsTicks: null });
+  const plan = planEncode(seconds, { width: 1280, height: 720, ticks: 1 }, { ...options, fpsTicks: null }, { hasAudio });
   return Number(plan.fps.split('/')[1]);
 }
 
@@ -202,15 +279,39 @@ export function videoFilter({ height }, fps) {
   return filters.join(',');
 }
 
+// Ordered Bayer dithering is temporally deterministic: static pixels map identically across frames, so
+// diff_mode=rectangle compresses unchanged areas to almost nothing (3-10x smaller than error diffusion).
+export function gifFilter({ height }, fps) {
+  const filters = [`fps=${fps}`];
+  if (height) filters.push(`scale=-2:'min(${height},ih)':flags=lanczos`);
+  return `${filters.join(',')},split[s0][s1];[s0]palettegen=stats_mode=full[p];`
+    + '[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle';
+}
+
+export function ffmpegGifRun(list, output, run, { maxBytes } = {}) {
+  const trim = run.trim
+    ? ['-ss', String(run.trim.from), ...(run.trim.to === null ? [] : ['-to', String(run.trim.to)])]
+    : [];
+  return [
+    '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list,
+    ...trim, '-vf', gifFilter(run, run.fps),
+    ...(maxBytes ? ['-fs', String(maxBytes)] : []),
+    '-loop', '0', output,
+  ];
+}
+
 // one ffmpeg run per entry: crf in one (stopped at maxBytes), or a two-pass at a bitrate (pass 1 without sound)
 export function ffmpegRuns(list, wav, video, run, { passlog, maxBytes } = {}) {
-  const input = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-i', wav];
+  const hasAudio = Boolean(wav && run.audioBitrate);
+  const input = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list,
+    ...(hasAudio ? ['-i', wav] : [])];
   const trim = run.trim
     ? ['-ss', String(run.trim.from), ...(run.trim.to === null ? [] : ['-to', String(run.trim.to)])]
     : [];
   const picture = ['-map', '0:v', '-vf', videoFilter(run, run.fps), '-r', run.fps, '-c:v', 'libx264',
     '-preset', run.preset, ...(run.tune && run.tune !== 'none' ? ['-tune', run.tune] : []), '-pix_fmt', 'yuv420p'];
-  const sound = ['-map', '1:a', '-c:a', 'aac', '-b:a', run.audioBitrate, '-movflags', '+faststart', video];
+  const sound = [...(hasAudio ? ['-map', '1:a', '-c:a', 'aac', '-b:a', run.audioBitrate] : ['-an']),
+    '-movflags', '+faststart', video];
   if (!run.videoKbps) {
     return [[...input, ...trim, ...picture, '-crf', String(run.crf), ...(maxBytes ? ['-fs', String(maxBytes)] : []),
       ...sound]];
@@ -238,18 +339,18 @@ export function frameTiming(frames) {
 // Adds `video` (or `videoSkipped` with the reason).
 export function muxRecording(config, result, given = {}) {
   const frames = result.frames;
-  const saved = savedEncodeOptions();
-  // stop wins, also across the two modes
-  if ('crf' in given) delete saved.targetMb;
-  if ('targetMb' in given) delete saved.crf;
-  const options = checkEncode({ ...saved, ...given });
+  const options = checkEncode(mergeEncodeOptions(savedEncodeOptions(), given));
   if (!frames?.count) return result;
   const timing = frameTiming(frames);
+  const outExt = path.extname(result.file).toLowerCase();
+  const hasAudio = result.audio !== false && outExt === '.wav';
+  const format = options.format ?? (outExt === '.gif' ? 'gif' : 'mp4');
   const ffmpeg = findFfmpeg(config);
   if (!ffmpeg) {
+    const keptWhat = hasAudio ? 'frames and WAV are kept' : 'frames are kept';
     return {
       ...result, frames: { ...frames, ...timing },
-      videoSkipped: 'ffmpeg not found (config "ffmpeg", PATH, ~/.local/bin): frames and WAV are kept',
+      videoSkipped: `ffmpeg not found (config "ffmpeg", PATH, ~/.local/bin): ${keptWhat}`,
     };
   }
   // an older mod writes PNGs with four digits
@@ -267,55 +368,83 @@ export function muxRecording(config, result, given = {}) {
   lines.push(`file ${frameName(starts.length - 1)}`);
   const list = path.join(frames.dir, 'frames.ffconcat');
   fs.writeFileSync(list, `${lines.join('\n')}\n`);
-  const video = result.file.replace(/\.wav$/i, '.mp4');
+  const video = outExt === '.wav' ? result.file.replace(/\.wav$/i, `.${format}`) : result.file;
+  fs.mkdirSync(path.dirname(video), { recursive: true });
   const fullSeconds = result.durationMs / 1000;
   const seconds = Math.min(options.trim?.to ?? fullSeconds, fullSeconds) - (options.trim?.from ?? 0);
   if (seconds <= 0) return { ...result, videoSkipped: `--trim starts after the end (${fullSeconds} s)` };
   const source = { width: frames.rect?.w ?? 1280, height: frames.rect?.h ?? 720, ticks: frames.intervalTicks || 2 };
-  const encodeWith = (run, maxBytes) => {
-    const passlog = path.join(frames.dir, 'x264-pass');
-    for (const args of ffmpegRuns(list, result.file, video, { ...run, trim: options.trim }, { passlog, maxBytes })) {
+  const limit = options.targetMb ? Math.round(options.targetMb * 1e6) : null;
+
+  let shown;
+  let failed = null;
+  if (format === 'gif') {
+    const rungs = planGifRungs(source, options);
+    let chosen = rungs.at(-1);
+    let attempts = 0;
+    for (const [index, rung] of rungs.entries()) {
+      attempts++;
+      const last = index === rungs.length - 1;
+      // 2 % above limit for -fs so any file finishing <= limit is guaranteed complete, not truncated
+      const maxBytes = limit && !last ? Math.round(limit * 1.02) : null;
+      const args = ffmpegGifRun(list, video, { ...rung, trim: options.trim }, { maxBytes });
       const ran = spawnSync(ffmpeg, args, { encoding: 'utf8', cwd: frames.dir });
       if (ran.status !== 0) {
-        return (ran.stderr || ran.error?.message || `exit ${ran.status}`).trim().split('\n').slice(-3).join(' | ');
+        failed = (ran.stderr || ran.error?.message || `exit ${ran.status}`).trim().split('\n').slice(-3).join(' | ');
+        break;
       }
+      chosen = rung;
+      if (!limit || last || fs.statSync(video).size <= limit) break;
     }
-    return null;
-  };
-  // crf 30 first, at the recorded size and rate (or the explicit ones): a short take or a small region stays as
-  // small as it can be. With a target it stops at that size (-fs), so a take that does not fit costs only the
-  // part encoded until then, and the planner's two-pass takes over.
-  const crfHeight = options.scale === null ? 0 : options.scale;
-  const crfTicks = Math.max(options.fpsTicks ?? source.ticks, source.ticks);
-  let plan = {
-    mode: 'crf', crf: options.crf ?? 30, height: crfHeight, fps: `20/${crfTicks}`, preset: options.preset ?? 'slow',
-    tune: options.tune ?? 'none', audioBitrate: options.audioBitrate ?? '96k',
-  };
-  const limit = options.targetMb ? Math.round(options.targetMb * 1e6) : null;
-  let failed = encodeWith(plan, limit);
-  if (!failed && limit && fs.statSync(video).size >= limit * 0.99) {
-    plan = planEncode(seconds, source, options);
-    failed = encodeWith(plan);
+    shown = { format: 'gif', width: chosen.width, height: chosen.height, fps: chosen.fps, attempts };
+  } else {
+    const wav = hasAudio ? result.file : null;
+    const encodeWith = (run, maxBytes) => {
+      const passlog = path.join(frames.dir, 'x264-pass');
+      for (const args of ffmpegRuns(list, wav, video, { ...run, trim: options.trim }, { passlog, maxBytes })) {
+        const ran = spawnSync(ffmpeg, args, { encoding: 'utf8', cwd: frames.dir });
+        if (ran.status !== 0) {
+          return (ran.stderr || ran.error?.message || `exit ${ran.status}`).trim().split('\n').slice(-3).join(' | ');
+        }
+      }
+      return null;
+    };
+    // crf 30 first, at the recorded size and rate (or the explicit ones): a short take or a small region stays as
+    // small as it can be. With a target it stops at that size (-fs), so a take that does not fit costs only the
+    // part encoded until then, and the planner's two-pass takes over.
+    const crfHeight = options.scale === null ? 0 : options.scale;
+    const crfTicks = Math.max(options.fpsTicks ?? source.ticks, source.ticks);
+    let plan = {
+      mode: 'crf', format: 'mp4', crf: options.crf ?? 30, height: crfHeight, fps: `20/${crfTicks}`,
+      preset: options.preset ?? 'slow', tune: options.tune ?? 'none',
+      audioBitrate: hasAudio ? (options.audioBitrate ?? '96k') : null,
+    };
+    failed = encodeWith(plan, limit);
+    if (!failed && limit && fs.statSync(video).size >= limit * 0.99) {
+      plan = planEncode(seconds, source, options, { hasAudio });
+      failed = encodeWith(plan);
+    }
+    shown = plan.mode === 'crf'
+      ? { ...plan, height: plan.height ? Math.min(plan.height, source.height) : source.height }
+      : plan;
   }
+
   if (failed) return { ...result, videoSkipped: `ffmpeg failed: ${failed}` };
   fs.rmSync(frames.dir, { recursive: true, force: true });
   const { dir, ms, pattern: _, ...kept } = frames;
   const videoMb = Math.round(fs.statSync(video).size / 1e4) / 100;
-  const shown = plan.mode === 'crf'
-    ? { ...plan, height: plan.height ? Math.min(plan.height, source.height) : source.height }
-    : plan;
   const encode = { ...shown, targetMb: options.targetMb ?? null, seconds: round(seconds, 1), videoMb };
   const over = options.targetMb && videoMb > options.targetMb
-    ? { videoWarning: `${videoMb} MB is over --target-mb ${options.targetMb}: --trim it or lower --scale` } : {};
+    ? { videoWarning: `${videoMb} MB is over --target-mb ${options.targetMb}: --trim it, lower --scale`
+      + (format === 'gif' ? ', or use --out *.mp4 for long clips' : '') } : {};
   return { ...result, video, videoMb, encode, ...over, frames: { ...kept, ...timing } };
 }
 
 export const LIMIT_MS = 600_000;
 const DEFAULT_MAX_MS = 120_000;
 
-// record start: --expect-ms (CLI-only) sets --max-ms to 1.2x it plus 10 s unless given, and with --video and no
-// --interval-ticks the take's expected length (else --max-ms) picks the capture rate. Changes body; returns what
-// was planned, for the start result.
+// record start: normalizes out/audio/format (silent video defaults to GIF, audio+video to MP4), expands --expect-ms
+// into --max-ms (1.2x + 10 s), and with video + no --interval-ticks picks the capture rate. Mutates body and encode.
 export function planRecordStart(body, encode) {
   const expectMs = body.expectMs;
   delete body.expectMs;
@@ -325,8 +454,38 @@ export function planRecordStart(body, encode) {
   if (expectMs !== undefined && body.maxMs === undefined) {
     body.maxMs = Math.min(LIMIT_MS, Math.round(expectMs * 1.2) + 10_000);
   }
+  const givenFormat = encode.format ? String(encode.format).toLowerCase() : null;
+  if (givenFormat !== null && !FORMATS.includes(givenFormat)) {
+    throw new Error(`--format must be one of ${FORMATS.join(' ')}`);
+  }
+  if (typeof body.out === 'string') {
+    const ext = path.extname(body.out).toLowerCase();
+    if (ext === '.gif') {
+      if (body.audio === true) throw new Error('--out ending in .gif has no audio; use .wav or .mp4 for sound');
+      if (givenFormat && givenFormat !== 'gif') throw new Error(`--out ends in .gif, incompatible with --format ${givenFormat}`);
+      encode.format = 'gif';
+      body.audio = false;
+      if (body.video === undefined) body.video = 'full';
+    } else if (ext === '.mp4') {
+      if (givenFormat && givenFormat !== 'mp4') throw new Error(`--out ends in .mp4, incompatible with --format ${givenFormat}`);
+      encode.format = 'mp4';
+      if (body.audio === undefined) body.audio = false;
+      if (body.video === undefined) body.video = 'full';
+    } else if (ext === '.wav') {
+      if (body.audio === false) throw new Error('--out ending in .wav requires audio; use .gif or .mp4 for silent video');
+      if (givenFormat === 'gif') throw new Error('--format gif has no audio; use --out <file>.gif');
+      if (body.video && !givenFormat) encode.format = 'mp4';
+    } else {
+      throw new Error('--out must end in .gif, .mp4 or .wav');
+    }
+  }
+  const checked = checkEncode(encode);
   if (!body.video || body.intervalTicks !== undefined) return null;
   const seconds = (expectMs ?? body.maxMs ?? DEFAULT_MAX_MS) / 1000;
-  body.intervalTicks = planCapture(seconds, checkEncode(encode));
-  return { intervalTicks: body.intervalTicks, fps: round(20 / body.intervalTicks, 2), plannedForS: seconds };
+  const hasAudio = body.audio !== false;
+  body.intervalTicks = planCapture(seconds, checked, { hasAudio });
+  return {
+    intervalTicks: body.intervalTicks, fps: round(20 / body.intervalTicks, 2), plannedForS: seconds,
+    ...(checked.format ? { format: checked.format } : {}),
+  };
 }

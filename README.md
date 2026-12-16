@@ -4,8 +4,8 @@ Lets a coding agent see what it built. One command line tool, two independent mo
 
 - **`agent-lens mc`** drives a real Minecraft client (Fabric plus the bundled `lens` mod) over a loopback HTTP API:
   join a world or a test server, run commands, open screens, and capture cropped screenshots of inventories,
-  tooltips, dialogs, chat, HUD parts and particles. It also records the game's sound (WAV, waveform picture, list
-  of the sounds played with their timing, optionally a video). Scenes replay the same steps against two builds.
+  tooltips, dialogs, chat, HUD parts and particles. It also records clips (animated GIF by default for silent motion,
+  or WAV + waveform + MP4 when sound is needed). Scenes replay the same steps against two builds.
 - **`agent-lens web`** takes browser screenshots of pages and page sections (Chromium, WebKit, Firefox), measures
   elements, prints an ARIA snapshot with console errors for a quick check, and builds before/after composites.
 
