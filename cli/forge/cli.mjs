@@ -119,6 +119,7 @@ async function run(command, flags, positionals) {
 
   const dryRun = Boolean(flags['dry-run']);
   const { forge, provider } = await openForge(loadConfig(), flags.forge, { dryRun });
+  const embedMedia = Boolean(provider.embedMedia);
   const pr = await provider.resolve({ repo: flags.repo ?? flags.project, number: prNumber, id: flags['pr-id'] });
   const print = (result, text) => console.log(
     flags.json ? JSON.stringify({ forge: forge.name, dryRun, ...result }, null, 2) : text);
@@ -126,7 +127,7 @@ async function run(command, flags, positionals) {
   if (markdown !== null && compare) {
     const uploaded = await uploadAll(provider, pr, files);
     const urls = Object.fromEntries(files.map(({ file }, index) => [file, uploaded[index].markdownUrl]));
-    markdown = [markdown.trimEnd(), renderTable(compare, { ...options, urls })].filter(Boolean).join('\n\n');
+    markdown = [markdown.trimEnd(), renderTable(compare, { ...options, urls, embedMedia })].filter(Boolean).join('\n\n');
   }
 
   switch (command) {
@@ -140,11 +141,13 @@ async function run(command, flags, positionals) {
       const uploaded = await uploadAll(provider, pr, files);
       const urls = Object.fromEntries(files.map(({ file }, index) => [file, uploaded[index].markdownUrl]));
       if (flags.json) print({ pullRequest: pr.number, urls });
-      else if (compare) process.stdout.write(renderTable(compare, { ...options, urls }));
+      else if (compare) process.stdout.write(renderTable(compare, { ...options, urls, embedMedia }));
       else {
         for (const { file, name } of files) {
           const image = /\.(png|gif|jpe?g|webp)$/i.test(name);
-          console.log(`${image ? '!' : ''}[${image ? name.replace(/\.[^.]+$/, '') : name}](${urls[file]})`);
+          const media = embedMedia && /\.(mp4|m4v|mov|webm|ogv|mp3|wav|ogg|oga)$/i.test(name);
+          const embed = image || media;
+          console.log(`${embed ? '!' : ''}[${embed ? name.replace(/\.[^.]+$/, '') : name}](${urls[file]})`);
         }
       }
       return 0;
@@ -157,7 +160,7 @@ async function run(command, flags, positionals) {
         const uploaded = await uploadAll(provider, pr, files);
         const urls = Object.fromEntries(files.map(({ file }, index) => [file, uploaded[index].markdownUrl]));
         const update = updateNewTable(await provider.getDescription(pr), label, shots,
-          shot => cellOf(`${label}: ${shot.name}`, shot, urls));
+          shot => cellOf(`${label}: ${shot.name}`, shot, urls, { embedMedia }));
         const result = await provider.setDescription(pr, update.markdown);
         const what = [update.added.length && `added ${update.added.join(', ')}`,
           update.replaced.length && `replaced ${update.replaced.join(', ')}`].filter(Boolean).join('; ');
@@ -192,9 +195,9 @@ async function run(command, flags, positionals) {
       const uploaded = await uploadAll(provider, pr, files);
       const urls = Object.fromEntries(files.map(({ file }, index) => [file, uploaded[index].markdownUrl]));
       const markdown = plan
-        ? applyUpdate(plan, after => cellOf(labels[1], after, urls),
-          replaceBefore ? after => cellOf(labels[0], beforeOf.get(after.name), urls) : null)
-        : [current.trimEnd(), newTable(labels, pairs, urls)].filter(Boolean).join('\n\n');
+        ? applyUpdate(plan, after => cellOf(labels[1], after, urls, { embedMedia }),
+          replaceBefore ? after => cellOf(labels[0], beforeOf.get(after.name), urls, { embedMedia }) : null)
+        : [current.trimEnd(), newTable(labels, pairs, urls, { embedMedia })].filter(Boolean).join('\n\n');
       const result = await provider.setDescription(pr, markdown);
       const names = afters.map(after => after.name).join(', ');
       const what = plan

@@ -29,6 +29,9 @@ export function create(forge, { dryRun }) {
   const project = repo => encodeURIComponent(repo);
 
   return {
+    // GitLab Flavored Markdown turns ![alt](url) into an inline HTML5 player for video (.mp4) and audio (.wav) too
+    embedMedia: true,
+
     // repo: owner/name, group/subgroup/name, or numeric project id
     async resolve({ repo, number }) {
       if (!/^(\d+|[^/\s]+(?:\/[^/\s]+)+)$/.test(repo ?? '') || !number) {

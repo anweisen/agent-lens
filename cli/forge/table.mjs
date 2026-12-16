@@ -33,12 +33,13 @@ export function loadCompare(dir) {
 }
 
 // urls: file path -> link target; a missing entry falls back to the local path.
-export function renderTable(compare, { composite = false, onlyChanged = false, urls = {} } = {}) {
+export function renderTable(compare, { composite = false, onlyChanged = false, urls = {}, embedMedia = false } = {}) {
   const [beforeLabel, afterLabel] = compare.labels;
   const pairs = compare.pairs.filter(pair => !onlyChanged || !pair.identical);
   const link = (alt, file) => `![${alt}](${urls[file] ?? file})`;
-  // sound cannot be embedded in a table: the recording is a link next to its waveform
-  const media = file => (file ? `[${file.endsWith('.mp4') ? 'Video' : 'Audio'}](${urls[file] ?? file})` : '');
+  const bang = embedMedia ? '!' : '';
+  // sound/mp4 is a link next to its waveform on forges without native media syntax, or an inline player (GitLab)
+  const media = file => (file ? `${bang}[${file.endsWith('.mp4') ? 'Video' : 'Audio'}](${urls[file] ?? file})` : '');
   const cell = (alt, image, file) => link(alt, image) + (file ? `<br>${media(file)}` : '');
   const title = pair => `\`${pair.name}\`${pair.identical ? ' (identical)' : ''}`;
   if (composite) {

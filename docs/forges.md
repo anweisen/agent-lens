@@ -53,8 +53,10 @@ agent-lens pr evidence --repo owner/name --pr 42 --new evidence/new             
   the request that creates it: OneDev and Forgejo attach a file to an existing pull request, so the link only
   exists afterwards.
 - A recording of `mc record` next to a waveform (`<name>.mp4`, else `<name>.wav`) is uploaded as
-  `<name>.before.wav` / `<name>.after.wav` and linked under its waveform (`[Audio](...)`, `[Video](...)`).
-  `upload <files...>` prints a plain link for anything that is not an image.
+  `<name>.before.mp4` / `<name>.after.mp4` (or `.wav`) and placed under its waveform: as a link (`[Video](...)` /
+  `[Audio](...)`) on OneDev, GitHub and Forgejo, or as an inline player (`![Video](...)` / `![Audio](...)`) on GitLab.
+  Silent GIF recordings (`<name>.gif`, default when no sound is needed) upload and render directly as inline images on
+  every forge. `upload <files...>` prints an inline embed for images (and for video/audio on GitLab), else a plain link.
 - `description` without `--append` replaces the description.
 - Uploading again adds files; nothing is deleted.
 - `--json` prints the result as JSON.
@@ -118,9 +120,11 @@ A token is never written to the config, never printed and never stored by the to
 - `api` default `https://gitlab.com/api/v4` (self-hosted: `https://host/api/v4`). `--repo` is `owner/name`, a nested
   group path (`group/subgroup/name`), or the numeric project id. `--mr` aliases `--pr` (both take the project-scoped
   merge request IID).
-- **Images.** GitLab has a project attachment API: `POST /projects/:id/uploads` (multipart field `file`). The answer
+- **Images & media.** GitLab has a project attachment API: `POST /projects/:id/uploads` (multipart field `file`). The answer
   carries a project-relative `url` (`/uploads/<secret>/<name>`) that GitLab's Markdown renderer expands in merge
-  request descriptions, comments, and issues of that project (including inside tables and `[Video]`/`[Audio]` links).
+  request descriptions, comments, and issues of that project. Because GitLab Flavored Markdown turns `![alt](url)`
+  into an inline HTML5 player for `.mp4`/`.webm`/`.mov` and `.wav`/`.mp3`/`.ogg`, the provider sets `embedMedia: true`
+  so `pr upload` and `pr evidence` emit `![Video](...)` / `![Audio](...)` inline players.
   Public projects allow logged-in non-members to upload attachments to them.
 - Comment: `POST /projects/:id/merge_requests/:iid/notes` (`{body}`). Description:
   `PUT /projects/:id/merge_requests/:iid` (`{description}`). Tokens are sent as `Authorization: Bearer <token>`, which

@@ -56,9 +56,10 @@ export function uploadsOf(list, side) {
   ]);
 }
 
-export function cellOf(label, capture, urls) {
+export function cellOf(label, capture, urls, { embedMedia = false } = {}) {
   const { file, media } = capture;
-  const link = media ? `<br>[${media.endsWith('.mp4') ? 'Video' : 'Audio'}](${urls[media]})` : '';
+  const bang = embedMedia ? '!' : '';
+  const link = media ? `<br>${bang}[${media.endsWith('.mp4') ? 'Video' : 'Audio'}](${urls[media]})` : '';
   return `![${label}](${urls[file]})${link}`;
 }
 
@@ -111,15 +112,15 @@ export function applyUpdate({ lines, pairs }, cellFor, beforeCellFor = null) {
 }
 
 // A new table; one pair needs no name column.
-export function newTable(labels, pairs, urls) {
+export function newTable(labels, pairs, urls, options = {}) {
   const [beforeLabel, afterLabel] = labels;
   if (pairs.length === 1) {
     const [{ before, after }] = pairs;
     return [`| ${beforeLabel} | ${afterLabel} |`, '|---|---|',
-      `| ${cellOf(beforeLabel, before, urls)} | ${cellOf(afterLabel, after, urls)} |`].join('\n');
+      `| ${cellOf(beforeLabel, before, urls, options)} | ${cellOf(afterLabel, after, urls, options)} |`].join('\n');
   }
   return [`| | ${beforeLabel} | ${afterLabel} |`, '|---|---|---|', ...pairs.map(({ before, after }) =>
-    `| \`${after.name}\` | ${cellOf(beforeLabel, before, urls)} | ${cellOf(afterLabel, after, urls)} |`)].join('\n');
+    `| \`${after.name}\` | ${cellOf(beforeLabel, before, urls, options)} | ${cellOf(afterLabel, after, urls, options)} |`)].join('\n');
 }
 
 // Pairs whose two sides show the same thing: identical image bytes, or the same tooltip text. Either means "before"
